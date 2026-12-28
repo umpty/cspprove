@@ -12,7 +12,7 @@ Not released yet.
 npm install --global --allow-remote=root https://github.com/umpty/cspprove/releases/latest/download/cspprove.tgz
 ```
 
-Run the same command again to update. It needs Node 26, and the project of your scripts needs `@playwright/test` (tried with 1.66) and its browsers: `npx playwright install chromium firefox webkit`. cspprove runs the Playwright of your project, so the browsers are the ones your scripts already use.
+Run the same command again to update. It runs on Linux and macOS, and has not been tried on Windows. It needs Node 26, and the project of your scripts needs `@playwright/test` (tried with 1.66) and its browsers: `npx playwright install chromium firefox webkit`. cspprove runs the Playwright of your project, so the browsers are the ones your scripts already use.
 
 ## Usage
 

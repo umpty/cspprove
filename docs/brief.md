@@ -86,6 +86,7 @@ What it does not defend against: scripts that act on a site. It does what they d
 
 ## Deviations
 
+- Linux and macOS only, so `.github/platforms` has no Windows. The runner of the scripts is stopped by its process group, which Windows does not have, and the tests use `pgrep`, links and file modes. A later slice can bring it.
 - `run` does not stop and resume: a run is short, and its parts (without, with, canary) are fast. A run that is stopped leaves nothing behind, except after `kill -9`: the temporary folder of the run stays, and so may the browsers of a run in progress until they finish or reach `--timeout`.
 - No rate limit or user agent of its own: it sends no requests itself. The browser sends what the scripts make it send, and the hook only changes the answers.
 - The audit trail is the report: pages, refusals and scripts per browser, and nothing about single requests.

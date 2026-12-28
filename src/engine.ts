@@ -358,6 +358,8 @@ export async function runEngine(plan: Plan): Promise<EngineRun> {
     cwd: plan.config === undefined ? dirname(resolve(plan.scripts)) : dirname(plan.config),
     env: {
       ...process.env,
+      // A run that is stopped on purpose may be killed while it writes its coverage, and leave half a file.
+      ...(plan.stopAtRefusal ? { NODE_V8_COVERAGE: undefined } : {}),
       CSPPROVE_HOOK: hook,
       NODE_OPTIONS: options,
       FORCE_COLOR: '0',

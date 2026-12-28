@@ -1,0 +1,465 @@
+import { appendFileSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { canaryPath, canaryPolicy, type Event } from './events.ts';
+import { cleanAddress, pagePath } from './redact.ts';
+
+interface Settings {
+  site: string;
+  policy: string | null;
+  events: string;
+  resolveFrom: string;
+  canary: boolean;
+}
+
+interface Frame {
+  parentFrame(): unknown;
+}
+interface Request {
+  url(): string;
+  resourceType(): string;
+  isNavigationRequest(): boolean;
+  frame(): Frame;
+}
+interface Response {
+  status(): number;
+  headers(): Record<string, string>;
+  body(): Promise<Buffer>;
+}
+interface Route {
+  request(): Request;
+  fetch(options: { maxRedirects: number }): Promise<Response>;
+  fulfill(options: {
+    status: number;
+    headers: Record<string, string>;
+    body: Buffer | string;
+  }): Promise<void>;
+  continue(): Promise<void>;
+  fallback(): Promise<void>;
+  abort(): Promise<void>;
+}
+type Handler = (route: Route, request?: unknown) => unknown;
+interface Routing {
+  route(match: unknown, handler: Handler, options?: unknown): Promise<void>;
+}
+interface Page extends Routing {
+  evaluate(script: string): Promise<unknown>;
+}
+interface Context extends Routing {
+  pages(): Page[];
+  on(name: 'page', listener: (page: Page) => void): unknown;
+  close(options?: unknown): Promise<void>;
+  exposeBinding(name: string, handler: (source: unknown, data: unknown) => void): Promise<void>;
+  addInitScript(script: string): Promise<void>;
+}
+interface Browser {
+  newContext(options?: Record<string, unknown>): Promise<Context>;
+  newPage(options?: Record<string, unknown>): Promise<Page & { context(): Context }>;
+  close(options?: unknown): Promise<void>;
+  contexts(): Context[];
+}
+interface BrowserType {
+  name(): string;
+  launch(options?: unknown): Promise<Browser>;
+  launchPersistentContext(directory: string, options?: Record<string, unknown>): Promise<Context>;
+  connect(...rest: unknown[]): Promise<unknown>;
+  connectOverCDP(...rest: unknown[]): Promise<unknown>;
+}
+type Library = Record<'chromium' | 'firefox' | 'webkit', BrowserType>;
+
+const inPage = `(() => {
+  document.addEventListener('securitypolicyviolation', (event) => {
+    try {
+      window.__cspproveReport(JSON.stringify({
+        document: event.documentURI,
+        blocked: event.blockedURI,
+        directive: event.effectiveDirective || event.violatedDirective,
+        disposition: event.disposition,
+        policy: event.originalPolicy,
+      }));
+    } catch {}
+  }, true);
+})()`;
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null
+    ? Object.fromEntries(Object.entries(value))
+    : undefined;
+}
+
+function settings(): Settings | undefined {
+  const path = process.env['CSPPROVE_HOOK'];
+  if (path === undefined) {
+    return undefined;
+  }
+  const data = object(JSON.parse(readFileSync(path, 'utf8')));
+  if (
+    typeof data?.['site'] !== 'string' ||
+    typeof data['events'] !== 'string' ||
+    typeof data['resolveFrom'] !== 'string' ||
+    typeof data['canary'] !== 'boolean' ||
+    (data['policy'] !== null && typeof data['policy'] !== 'string')
+  ) {
+    throw new TypeError('the settings of the hook are not valid');
+  }
+  return {
+    site: data['site'],
+    policy: data['policy'],
+    events: data['events'],
+    resolveFrom: data['resolveFrom'],
+    canary: data['canary'],
+  };
+}
+
+function library(from: string): Library {
+  const outer = createRequire(from);
+  let found: unknown;
+  try {
+    found = outer('playwright-core');
+  } catch {
+    const test = createRequire(outer.resolve('@playwright/test'));
+    found = createRequire(test.resolve('playwright'))('playwright-core');
+  }
+  const [chromium, firefox, webkit] = ['chromium', 'firefox', 'webkit'].map((name) =>
+    typeof found === 'object' && found !== null ? Reflect.get(found, name) : undefined,
+  );
+  if (!isType(chromium) || !isType(firefox) || !isType(webkit)) {
+    throw new TypeError('playwright-core does not have the three browsers');
+  }
+  return { chromium, firefox, webkit };
+}
+
+function isType(value: unknown): value is BrowserType {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof Reflect.get(value, 'launch') === 'function'
+  );
+}
+
+function normal(policy: string): string {
+  return policy.replace(/\s+/gu, ' ').trim();
+}
+
+function install(options: Settings): void {
+  const write = (event: Event) => {
+    appendFileSync(options.events, `${JSON.stringify(event)}\n`);
+  };
+  const visit = (event: Event) => {
+    if (room('pages', '')) {
+      write(event);
+    }
+  };
+  const limits = { violations: 2000, pages: 20000 };
+  const counted = { violations: new Set<string>(), pages: 0 };
+  /** A hostile page can raise any number of events. Each refusal is written once, and the rest is said. */
+  const room = (what: 'violations' | 'pages', key: string): boolean => {
+    const full =
+      what === 'pages'
+        ? counted.pages >= limits.pages
+        : counted.violations.size >= limits.violations;
+    if (full) {
+      if (!counted.violations.has(`overflow ${what}`)) {
+        counted.violations.add(`overflow ${what}`);
+        write({ t: 'overflow', time: Date.now(), what });
+      }
+      return false;
+    }
+    if (what === 'pages') {
+      counted.pages += 1;
+      return true;
+    }
+    if (counted.violations.has(key)) {
+      return false;
+    }
+    counted.violations.add(key);
+    return true;
+  };
+  const siteOrigin = new URL(options.site).origin;
+  const policy = options.policy;
+  const ours = new Set([policy === null ? '' : normal(policy), normal(canaryPolicy)]);
+  const done = new WeakSet<Context>();
+  write({ t: 'hook', time: Date.now() });
+
+  async function flush(context: Context): Promise<void> {
+    await Promise.all(
+      context
+        .pages()
+        .map((page) =>
+          Promise.race([
+            page.evaluate('0').catch(() => undefined),
+            new Promise((resolve) => setTimeout(resolve, 2000).unref()),
+          ]),
+        ),
+    );
+  }
+
+  const answering = new WeakSet<Route>();
+
+  async function serve(route: Route): Promise<void> {
+    answering.add(route);
+    const request = route.request();
+    const address = new URL(request.url());
+    if (options.canary && address.pathname === canaryPath) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/html', 'content-security-policy': canaryPolicy },
+        body: `<!doctype html><title>canary</title><script>document.title='ran'</script><img src="http://127.0.0.1:9/x.png">`,
+      });
+      return;
+    }
+    if (request.resourceType() !== 'document') {
+      await route.fallback();
+      return;
+    }
+    const frame = request.frame().parentFrame() === null ? 'main' : 'frame';
+    const path = pagePath(request.url());
+    if (policy === null) {
+      visit({
+        t: 'page',
+        time: Date.now(),
+        path,
+        frame,
+        status: null,
+        siteCsp: false,
+        metaCsp: false,
+        nonces: [],
+      });
+      await route.continue();
+      return;
+    }
+    let response: Response;
+    try {
+      response = await route.fetch({ maxRedirects: 0 });
+    } catch {
+      visit({
+        t: 'page',
+        time: Date.now(),
+        path,
+        frame,
+        status: null,
+        siteCsp: false,
+        metaCsp: false,
+        nonces: [],
+      });
+      await route.abort();
+      return;
+    }
+    if (Number(response.headers()['content-length'] ?? 0) > 67_108_864) {
+      visit({
+        t: 'page',
+        time: Date.now(),
+        path,
+        frame,
+        status: null,
+        siteCsp: false,
+        metaCsp: false,
+        nonces: [],
+      });
+      await route.abort();
+      return;
+    }
+    const headers: Record<string, string> = {};
+    let siteCsp = false;
+    for (const [name, value] of Object.entries(response.headers())) {
+      const lower = name.toLowerCase();
+      if (lower === 'content-security-policy' || lower === 'content-security-policy-report-only') {
+        siteCsp = true;
+      } else if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(lower)) {
+        headers[name] = value;
+      }
+    }
+    headers['content-security-policy'] = policy;
+    const body = await response.body();
+    const html = /text\/html/iu.test(headers['content-type'] ?? '')
+      ? body.subarray(0, 262144).toString('utf8')
+      : '';
+    const metaCsp = /<meta[^>]+http-equiv\s*=\s*["']?content-security-policy/iu.test(html);
+    const nonces = [...html.matchAll(/\snonce\s*=\s*["']?([^"'\s>]+)/giu)]
+      .slice(0, 50)
+      .map((hit) => hit[1] ?? '');
+    visit({
+      t: 'page',
+      time: Date.now(),
+      path,
+      frame,
+      status: response.status(),
+      siteCsp,
+      metaCsp,
+      nonces,
+    });
+    await route.fulfill({ status: response.status(), headers, body });
+  }
+
+  /**
+   * A script that answers a page of the site by itself takes that page away from the hook, and
+   * the page carries no policy. Routes that only mock other requests are none of our business.
+   */
+  function watch(target: Routing): void {
+    const original = target.route.bind(target);
+    target.route = (match, handler, routeOptions) =>
+      original(
+        match,
+        (route, request) => {
+          let page = false;
+          try {
+            const own = route.request();
+            page = own.resourceType() === 'document' && new URL(own.url()).origin === siteOrigin;
+          } catch {
+            page = false;
+          }
+          if (page) {
+            for (const name of ['fulfill', 'continue', 'abort'] as const) {
+              const answer: (...rest: never[]) => Promise<void> = route[name].bind(route);
+              route[name] = (...rest: never[]) => {
+                if (!answering.has(route)) {
+                  write({ t: 'unhooked', time: Date.now(), how: 'a route of the script' });
+                }
+                return answer(...rest);
+              };
+            }
+          }
+          return handler(route, request);
+        },
+        routeOptions,
+      );
+  }
+
+  /** What a page reports about a refusal. The page is not trusted: anything may arrive. */
+  function record(data: unknown): void {
+    const report = typeof data === 'string' ? object(JSON.parse(data)) : undefined;
+    if (typeof report?.['document'] !== 'string' || typeof report['blocked'] !== 'string') {
+      return;
+    }
+    const where = new URL(report['document'], 'about:blank');
+    const own =
+      where.protocol === 'about:' || where.protocol === 'blob:' || where.protocol === 'data:';
+    if (!own && where.origin !== siteOrigin) {
+      return;
+    }
+    const path = own ? where.protocol : pagePath(report['document']);
+    const blocked = /^[a-z][a-z0-9+.-]*:\/\//iu.test(report['blocked'])
+      ? cleanAddress(report['blocked'])
+      : report['blocked'].slice(0, 40);
+    const directive = String(report['directive']).slice(0, 40);
+    const disposition = String(report['disposition']).slice(0, 10);
+    const mine = ours.has(normal(String(report['policy'])));
+    if (room('violations', [path, blocked, directive, disposition, mine].join('\n'))) {
+      write({
+        t: 'violation',
+        time: Date.now(),
+        path,
+        blocked,
+        directive,
+        disposition,
+        ours: mine,
+      });
+    }
+  }
+
+  async function instrument(context: Context, engine: string, overrides: string[]): Promise<void> {
+    if (done.has(context)) {
+      return;
+    }
+    done.add(context);
+    await context.exposeBinding('__cspproveReport', (_, data) => {
+      try {
+        record(data);
+      } catch {
+        return;
+      }
+    });
+    await context.addInitScript(inPage);
+    await context.route((url: URL) => url.origin === siteOrigin, serve);
+    watch(context);
+    for (const page of context.pages()) {
+      watch(page);
+    }
+    context.on('page', watch);
+    const close = context.close.bind(context);
+    context.close = async (closing?: unknown) => {
+      await flush(context);
+      return close(closing);
+    };
+    write({ t: 'context', time: Date.now(), engine, overrides });
+  }
+
+  /** The options of a context with the policy switched on, whatever the script asked for. */
+  function enforce(
+    given: Record<string, unknown> | undefined,
+  ): [Record<string, unknown>, string[]] {
+    const overrides = given?.['bypassCSP'] === true ? ['bypassCSP'] : [];
+    return [{ ...given, bypassCSP: false, serviceWorkers: 'block' }, overrides];
+  }
+
+  /**
+   * A page that the hook answers has no network address, so Chromium takes it for a public page and
+   * refuses its requests to a site on this machine. Sound is off, as in every test run here.
+   */
+  function launching(engine: string, given: unknown): Record<string, unknown> {
+    const base = object(given) ?? {};
+    if (engine !== 'chromium') {
+      return base;
+    }
+    const args = Array.isArray(base['args'])
+      ? base['args'].filter((arg) => typeof arg === 'string')
+      : [];
+    const prefix = '--disable-features=';
+    const own = args.find((arg) => arg.startsWith(prefix));
+    const features = own === undefined ? '' : `${own.slice(prefix.length)},`;
+    return {
+      ...base,
+      args: [
+        ...args.filter((arg) => arg !== own),
+        `${prefix}${features}LocalNetworkAccessChecks`,
+        '--mute-audio',
+      ],
+    };
+  }
+
+  for (const type of Object.values(library(options.resolveFrom))) {
+    const engine = type.name();
+    const launch = type.launch.bind(type);
+    type.launch = async (given?: unknown) => {
+      const browser = await launch(launching(engine, given));
+      const newContext = browser.newContext.bind(browser);
+      const newPage = browser.newPage.bind(browser);
+      const close = browser.close.bind(browser);
+      browser.newContext = async (given) => {
+        const [changed, overrides] = enforce(given);
+        const context = await newContext(changed);
+        await instrument(context, engine, overrides);
+        return context;
+      };
+      browser.newPage = async (given) => {
+        const [changed, overrides] = enforce(given);
+        const page = await newPage(changed);
+        await instrument(page.context(), engine, overrides);
+        return page;
+      };
+      browser.close = async (closing?: unknown) => {
+        await Promise.all(browser.contexts().map(flush));
+        return close(closing);
+      };
+      return browser;
+    };
+    const persistent = type.launchPersistentContext.bind(type);
+    type.launchPersistentContext = async (directory, given) => {
+      const [changed, overrides] = enforce(given);
+      const context = await persistent(directory, launching(engine, changed));
+      await instrument(context, engine, overrides);
+      return context;
+    };
+    for (const how of ['connect', 'connectOverCDP'] as const) {
+      const original = type[how].bind(type);
+      type[how] = (...rest: unknown[]) => {
+        write({ t: 'unhooked', time: Date.now(), how });
+        return original(...rest);
+      };
+    }
+  }
+}
+
+const options = settings();
+if (options !== undefined) {
+  install(options);
+}

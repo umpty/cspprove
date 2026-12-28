@@ -1,0 +1,170 @@
+/** A Playwright that is a stand-in: enough of the library for the hook, and a runner that drives it. */
+export const library = `
+const state = { launches: [], contexts: [] };
+function page(context) {
+  return { routes: [], context() { return context; }, async evaluate() { return 0; }, async route(match, handler) { this.routes.push({ match, handler }); } };
+}
+function context(options) {
+  const made = {
+    options, routes: [], bindings: {}, scripts: [], list: [], listeners: {}, closed: false,
+    pages() { return this.list; },
+    on(name, listener) { this.listeners[name] = listener; },
+    async route(match, handler) { this.routes.push({ match, handler }); },
+    async exposeBinding(name, handler) { this.bindings[name] = handler; },
+    async addInitScript(script) { this.scripts.push(script); },
+    async close() { this.closed = true; },
+  };
+  state.contexts.push(made);
+  return made;
+}
+function type(name) {
+  return {
+    name() { return name; },
+    async launch(options) {
+      state.launches.push({ name, options });
+      const browser = {
+        list: [],
+        async newContext(options) { const made = context(options); this.list.push(made); return made; },
+        async newPage(options) { const made = context(options); this.list.push(made); const one = page(made); made.list.push(one); return one; },
+        contexts() { return this.list; },
+        async close() { this.closed = true; },
+      };
+      return browser;
+    },
+    async launchPersistentContext(directory, options) { return context(options); },
+    async connect() { return 'connected'; },
+    async connectOverCDP() { return 'cdp'; },
+  };
+}
+module.exports = { chromium: type('chromium'), firefox: type('firefox'), webkit: type('webkit'), state };
+`;
+
+export const runner = `
+const fs = require('node:fs');
+const playwright = require('playwright-core');
+const config = fs.readFileSync(process.argv[process.argv.indexOf('--config') + 1], 'utf8');
+const report = /"report":"([^"]+)"/.exec(config)[1];
+const canary = /"canary":"[^"]+"/.test(config);
+const settings = JSON.parse(fs.readFileSync(process.env.CSPPROVE_HOOK, 'utf8'));
+const site = settings.site;
+const mode = process.env.STUB;
+
+function route(options) {
+  const calls = [];
+  return {
+    calls,
+    request() {
+      return {
+        url: () => options.url,
+        resourceType: () => options.type ?? 'document',
+        isNavigationRequest: () => true,
+        frame: () => ({ parentFrame: () => (options.frame ? {} : null) }),
+      };
+    },
+    async fetch() {
+      if (options.fail) throw new Error('refused to connect');
+      const response = options.response;
+      return { status: () => response.status, headers: () => response.headers, body: async () => Buffer.from(response.body) };
+    },
+    async fulfill(given) { calls.push(['fulfill', given]); },
+    async continue() { calls.push(['continue']); },
+    async fallback() { calls.push(['fallback']); },
+    async abort() { calls.push(['abort']); },
+  };
+}
+
+function write() {
+  const path = require('node:path');
+  const tests = [{ project: 'scripts', status: 'passed', dir: /"scripts":"([^"]+)"/.exec(config)[1], name: 'one.spec.ts' }];
+  if (canary) tests.push({ project: 'cspprove-canary', status: 'passed', dir: /"canary":"([^"]+)"/.exec(config)[1], name: 'canary.spec.mjs' });
+  const specs = tests.map((test, index) => ({
+    title: 'one',
+    file: path.relative(path.dirname(process.argv[process.argv.indexOf('--config') + 1]), path.join(test.dir, test.name)),
+    line: index + 1,
+    tests: [{ projectName: test.project, status: 'expected', results: [{ status: test.status, startTime: new Date().toISOString(), duration: 5 }] }],
+  }));
+  fs.writeFileSync(report, JSON.stringify({ suites: [{ specs }] }));
+}
+
+async function drive() {
+  const driven = {};
+  const browser = await playwright.chromium.launch({ args: ['--disable-features=Existing', '--keep'] });
+  driven.args = playwright.state.launches[0].options.args;
+  const context = await browser.newContext({ bypassCSP: true, locale: 'nl' });
+  driven.options = context.options;
+  const serve = context.routes[0].handler;
+  const html = '<html><meta http-equiv="Content-Security-Policy" content="img-src none"><script nonce="abc"></script></html>';
+  const answer = { status: 200, headers: { 'content-type': 'text/html', 'content-security-policy': "default-src 'none'", 'content-length': '5', 'content-encoding': 'gzip', 'set-cookie': 'a=1' }, body: html };
+  const pages = {
+    shop: route({ url: site + '/shop?token=SECRETQ', response: answer }),
+    again: route({ url: site + '/shop', response: answer }),
+    frame: route({ url: site + '/in-a-frame', frame: true, response: { ...answer, headers: { 'content-type': 'text/html' } } }),
+    broken: route({ url: site + '/broken', fail: true }),
+    huge: route({ url: site + '/huge', response: { status: 200, headers: { 'content-length': '999999999', 'content-type': 'text/html' }, body: 'x' } }),
+    picture: route({ url: site + '/a.png', type: 'image' }),
+    canary: route({ url: site + '/__cspprove/canary' }),
+  };
+  for (const one of Object.values(pages)) await serve(one);
+  driven.calls = Object.fromEntries(Object.entries(pages).map(([name, one]) => [name, one.calls]));
+  const report = context.bindings.__cspproveReport;
+  const send = (data) => report({}, typeof data === 'string' ? data : JSON.stringify(data));
+  const policy = settings.policy;
+  if (policy === null) {
+    send({ document: site + '/shop', blocked: 'inline', directive: 'script-src-elem', disposition: 'enforce', policy: 'img-src none' });
+  }
+  if (canary) send({ document: site + '/__cspprove/canary', blocked: 'inline', directive: 'script-src-elem', disposition: 'enforce', policy: "default-src 'none'" });
+  if (policy !== null) send({ document: site + '/shop?x=1', blocked: 'http://cdn.example/a.js?token=SECRETT', directive: 'script-src-elem', disposition: 'enforce', policy });
+  if (policy !== null) send({ document: site + '/shop?x=2', blocked: 'http://cdn.example/a.js?token=SECRETT', directive: 'script-src-elem', disposition: 'enforce', policy });
+  send({ document: site + '/shop', blocked: 'inline', directive: 'script-src-elem', disposition: 'enforce', policy: 'img-src none' });
+  send({ document: 'http://third.example/page', blocked: 'inline', directive: 'script-src', disposition: 'enforce', policy });
+  if (policy !== null) send({ document: 'about:srcdoc', blocked: 'eval', directive: 'script-src', disposition: 'enforce', policy });
+  send('not json');
+  send({ document: 3 });
+  if (mode === 'flood' && policy !== null) {
+    for (let index = 0; index < 2100; index += 1) send({ document: site + '/flood', blocked: 'http://x.example/' + index, directive: 'img-src', disposition: 'enforce', policy });
+    for (let index = 0; index < 20100; index += 1) await serve(route({ url: site + '/p' + (index % 3), response: { status: 200, headers: {}, body: '' } }));
+  }
+  const second = await browser.newPage({ bypassCSP: false });
+  const mock = route({ url: site + '/api.json', type: 'fetch' });
+  const own = route({ url: site + '/mine' });
+  const handlers = [];
+  second.context().list.push(second);
+  await second.route('**/*', async (given) => { handlers.push(given.request().resourceType()); if (given.request().resourceType() === 'document') await given.continue(); else await given.fallback(); });
+  await second.routes[0].handler(mock);
+  await second.routes[0].handler(own);
+  driven.own = own.calls;
+  const persistent = await playwright.firefox.launchPersistentContext('/tmp/profile', { locale: 'fr' });
+  driven.persistent = persistent.options;
+  await playwright.webkit.connect('ws://x');
+  await playwright.webkit.connectOverCDP('http://x');
+  await context.close();
+  await browser.close();
+  fs.writeFileSync(process.env.DRIVEN, JSON.stringify(driven));
+}
+
+async function shrinkable() {
+  const line = (event) => fs.appendFileSync(settings.events, JSON.stringify({ time: Date.now(), ...event }) + '\\n');
+  line({ t: 'context', engine: 'chromium', overrides: [] });
+  line({ t: 'page', path: '/', frame: 'main', status: 200, siteCsp: false, metaCsp: false, nonces: [] });
+  if (canary) line({ t: 'violation', path: '/__cspprove/canary', blocked: 'inline', directive: 'script-src-elem', disposition: 'enforce', ours: true });
+  if (settings.policy !== null && !/img-src[^;]*data:/.test(settings.policy)) {
+    line({ t: 'violation', path: '/', blocked: 'data:', directive: 'img-src', disposition: 'enforce', ours: true });
+    await new Promise((resolve) => setTimeout(resolve, 60000));
+  }
+}
+
+(async () => {
+  if (mode === 'shrinkable') await shrinkable();
+  if (mode === 'drive' || mode === 'flood') await drive();
+  if (mode === 'sleep') await new Promise((resolve) => setTimeout(resolve, 60000));
+  if (mode === 'big-events') fs.truncateSync(settings.events, 40 * 1024 * 1024);
+  if (mode === 'not-installed') {
+    fs.writeFileSync(report, JSON.stringify({ suites: [{ specs: [{ title: 'a', file: 'a.spec.ts', line: 1, tests: [{ projectName: 'scripts', status: 'unexpected', results: [{ status: 'failed', startTime: new Date().toISOString(), duration: 5, error: { message: "browserType.launch: Executable doesn't exist at /x" } }] }] }] }] }));
+    process.exit(1);
+  }
+  if (mode === 'no-report') process.exit(0);
+  if (mode === 'crash') { console.error('Error: something broke\\nsecond line password=hunter2secret'); process.exit(1); }
+  if (mode !== 'sleep' && mode !== 'big-events') write();
+  if (mode === 'big-events') write();
+})();
+`;

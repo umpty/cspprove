@@ -45,5 +45,17 @@
         "noUnsafeTypeAssertion": "error"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["test/fixtures/*.config.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noDefaultExport": "off"
+          }
+        }
+      }
+    }
+  ]
 }

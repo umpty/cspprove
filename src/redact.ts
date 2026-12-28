@@ -5,6 +5,8 @@ const assignment =
 const header = /\b(cookie|set-cookie|authorization|proxy-authorization)\b\s*:[^\n]*/giu;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: colour codes of a terminal are cut out on purpose
 const ansi = /\u001b\[[0-9;]*m/gu;
+const jwt = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/gu;
+const long = /\b(?=[A-Za-z0-9+/_=-]*\d)(?=[A-Za-z0-9+/_=-]*[A-Za-z])[A-Za-z0-9+/_=-]{32,}\b/gu;
 const bearer = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gu;
 
 /** Makes text that is not ours harmless to print: control, invisible and direction characters are written out. */
@@ -68,6 +70,8 @@ export function scrub(text: string): string {
       .replace(header, (_, name: string) => `${name}: hidden`)
       .replace(urls, (address) => cleanAddress(address))
       .replace(bearer, (_, kind: string) => `${kind} hidden`)
+      .replace(jwt, 'hidden')
+      .replace(long, 'hidden')
       .replace(assignment, (_, name: string, sign: string) => `${name}${sign}hidden`),
   );
 }

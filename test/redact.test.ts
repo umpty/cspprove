@@ -46,3 +46,15 @@ test('a JSON document keeps its line breaks and writes invisible characters as e
   assert.ok(made.includes('\n'));
   assert.deepEqual(JSON.parse(made), { name: 'a\u202eb\u{e0001}c\nd', list: [1] });
 });
+
+test('a token that is not named is still hidden, and a plain word is not', () => {
+  const found = scrub(
+    'failed with eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdef and 0123456789abcdef0123456789abcdef01 at /checkout-confirmation',
+  );
+  assert.ok(!found.includes('eyJhbGci') && !found.includes('0123456789abcdef'));
+  assert.match(found, /\/checkout-confirmation/);
+  assert.equal(
+    scrub('expect(locator).toHaveAttribute(expected) failed'),
+    'expect(locator).toHaveAttribute(expected) failed',
+  );
+});

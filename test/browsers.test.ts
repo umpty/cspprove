@@ -370,7 +370,7 @@ test(
   slow,
   async () => {
     const result = await run(
-      ['run', '--site', 'SITE', '--scripts', scripts, '--browsers', 'chromium'],
+      ['run', '--site', 'SITE', '--scripts', join(fixtures, 'sleepy'), '--browsers', 'chromium'],
       good,
       {
         after: 6000,

@@ -189,14 +189,7 @@ test('a run that takes too long is stopped, and nothing of it is left', slow, as
   );
   assert.equal(result.status, 3, result.stdout);
   assert.match(result.stdout, /ran longer than 1 seconds and was stopped/);
-  const { execFileSync } = await import('node:child_process');
-  let left = '';
-  try {
-    left = execFileSync('pgrep', ['-f', `${lab.directory}/`], { encoding: 'utf8' });
-  } catch {
-    left = '';
-  }
-  assert.equal(left.trim(), '');
+  assert.equal(await stillRunning(), '');
 });
 
 const every = process.env['CI'] === undefined ? ['chromium'] : ['chromium', 'firefox', 'webkit'];
@@ -365,6 +358,18 @@ test('a config that is not an ES module of its own is read the same', slow, asyn
   assert.match(result.stdout, /without policy 2 of 2 pass {3}with policy 2 of 2 pass/);
 });
 
+async function stillRunning(): Promise<string> {
+  for (let look = 0; look < 40; look += 1) {
+    try {
+      execFileSync('pgrep', ['-f', lab.directory], { encoding: 'utf8' });
+    } catch {
+      return '';
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return execFileSync('pgrep', ['-fl', lab.directory], { encoding: 'utf8' });
+}
+
 test(
   'a run that is ended with a signal stops the browsers and removes its files',
   slow,
@@ -379,13 +384,7 @@ test(
     );
     assert.equal(result.status, 143, result.stdout + result.stderr);
     assert.deepEqual(lab.leftovers(), []);
-    let left = '';
-    try {
-      left = execFileSync('pgrep', ['-f', lab.directory], { encoding: 'utf8' });
-    } catch {
-      left = '';
-    }
-    assert.equal(left.trim(), '');
+    assert.equal(await stillRunning(), '');
   },
 );
 

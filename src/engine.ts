@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import {
   closeSync,
   mkdirSync,
@@ -56,14 +56,46 @@ export const running = new Set<ChildProcess>();
 
 export class EngineError extends Error {}
 
-/** Ends the runner and everything it started: the browsers and the workers. */
-export function stop(child: ChildProcess): void {
-  try {
-    if (child.pid !== undefined) {
-      process.kill(-child.pid, 'SIGKILL');
+/** Every process that was started by this one, at any depth, as far as the table of processes shows it. */
+function below(root: number): number[] {
+  const table = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 3000 });
+  if (table.status !== 0) {
+    return [];
+  }
+  const children = new Map<number, number[]>();
+  for (const line of table.stdout.split('\n')) {
+    const [pid, parent] = line.trim().split(/\s+/u).map(Number);
+    if (
+      pid !== undefined &&
+      parent !== undefined &&
+      Number.isInteger(pid) &&
+      Number.isInteger(parent)
+    ) {
+      children.set(parent, [...(children.get(parent) ?? []), pid]);
     }
-  } catch {
-    child.kill('SIGKILL');
+  }
+  const found: number[] = [];
+  const queue = [root];
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const child of children.get(next) ?? []) {
+      found.push(child);
+      queue.push(child);
+    }
+  }
+  return found;
+}
+
+/** Ends the runner and everything it started: the workers, and the browsers, which are a group of their own. */
+export function stop(child: ChildProcess): void {
+  const pid = child.pid;
+  if (pid === undefined) {
+    return;
+  }
+  const all = below(pid);
+  for (const target of [-pid, ...all.reverse(), pid]) {
+    try {
+      process.kill(target, 'SIGKILL');
+    } catch {}
   }
 }
 

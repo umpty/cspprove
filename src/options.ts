@@ -54,7 +54,8 @@ options:
   --verbose             progress and every note
   -h, --help, --version
 
-exit codes: 0 holds, 1 does not hold, 2 wrong usage, 3 not proven or could not finish
+exit codes: 0 holds, 1 does not hold, 2 wrong usage, 3 not proven or could not finish,
+            4 cannot be proven: a nonce in the policy file against pages with a new nonce at each load
 example: cspprove run --site http://127.0.0.1:3000 --policy policy.txt --scripts e2e/
 `;
 

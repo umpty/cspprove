@@ -5,7 +5,8 @@ import { plain, safeJson } from './redact.ts';
 import type { Shrunk } from './shrink.ts';
 import type { Judgement } from './verdict.ts';
 
-export type Outcome = 'holds' | 'fails' | 'not proven';
+export type Outcome = 'holds' | 'fails' | 'not proven' | 'cannot be proven';
+export type Exit = 0 | 1 | 3 | 4;
 
 export interface Coverage {
   visited: { path: string; engines: string[] }[];
@@ -22,8 +23,10 @@ export interface Report {
   coverage: Coverage;
   shrink: (Shrunk & { policy: string; repeat: number; strength: Strength }) | undefined;
   outcome: Outcome;
-  exit: 0 | 1 | 3;
+  exit: Exit;
   notes: string[];
+  /** The policy names a nonce that the pages do not carry: no run can prove it. */
+  nonce: string | undefined;
   directory: string;
   verbose: boolean;
 }
@@ -41,7 +44,10 @@ function cut<T>(list: T[], line: (item: T) => string): string[] {
 const names = (list: string[]): string => list.join(', ');
 const some = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
-export function exitCode(judgement: Judgement, coverage: Coverage): 0 | 1 | 3 {
+export function exitCode(judgement: Judgement, coverage: Coverage, cannot = false): Exit {
+  if (cannot) {
+    return 4;
+  }
   if (judgement.failures.length > 0 || judgement.refusals.length > 0) {
     return 1;
   }
@@ -52,7 +58,10 @@ export function exitCode(judgement: Judgement, coverage: Coverage): 0 | 1 | 3 {
     : 0;
 }
 
-export function outcomeOf(exit: 0 | 1 | 3): Outcome {
+export function outcomeOf(exit: Exit): Outcome {
+  if (exit === 4) {
+    return 'cannot be proven';
+  }
   return exit === 0 ? 'holds' : exit === 1 ? 'fails' : 'not proven';
 }
 
@@ -143,16 +152,6 @@ export function text(report: Report, brief = false): string {
       }),
     );
   }
-  if (judgement.otherPolicy.length > 0) {
-    out.push('', 'refused by another policy than this one');
-    out.push(
-      ...cut(
-        judgement.otherPolicy,
-        (refusal) =>
-          `  ${refusal.directive} ${refusal.blocked}  on ${refusal.page}  ${names(refusal.engines)}`,
-      ),
-    );
-  }
   if (judgement.staticNonce.length > 0) {
     out.push('', `the nonce is the same in two loads of ${names(judgement.staticNonce)}`);
   }
@@ -211,6 +210,8 @@ export function text(report: Report, brief = false): string {
     out.push(
       `holds for ${some(judgement.holdsFor.scripts, 'script')} and ${some(judgement.holdsFor.pages, 'page')} in ${names(judgement.engines)}`,
     );
+  } else if (report.outcome === 'cannot be proven') {
+    out.push(`cannot be proven: ${report.nonce ?? ''}`);
   } else if (report.outcome === 'fails') {
     out.push(
       `does not hold: ${some(judgement.failures.length, 'script')} fail and ${some(judgement.refusals.length, 'thing')} refused`,
@@ -234,6 +235,7 @@ export function json(report: Report): string {
     command: report.command,
     outcome: report.outcome,
     exit: report.exit,
+    cannotProve: report.nonce ?? null,
     site: report.site,
     policy: {
       file: report.policy.file,
@@ -250,7 +252,6 @@ export function json(report: Report): string {
     })),
     failures: judgement.failures,
     refused: judgement.refusals,
-    refusedByOtherPolicy: judgement.otherPolicy,
     notProven: unseen(report),
     notCovered: limits(report),
     pages: { listed: coverage.listed, visited: coverage.visited, unvisited: coverage.unvisited },

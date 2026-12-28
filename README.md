@@ -80,7 +80,7 @@ holds for 3 scripts and 3 pages in chromium
 
 The scripts of that run were three of the seven in the example above, chosen by the config. The first policy had `'unsafe-inline'` for scripts: no script needs it, so it is gone, and the smallest policy is no longer called weak.
 
-It begins with the same run and goes on only when every script passes under the policy and nothing is refused: otherwise it prints that run and exits 1 or 3. Then it takes sources out of the policy in groups, runs the scripts under what is left, and splits a group that makes anything fail or refuse. A group is only left out when every run of it passes in every browser, and each run is repeated three times first (`--repeat`), because a page may need a source on one load in three. A source counts as needed when it was tried alone. A directive that loses its last source says `'none'`. The words `'none'`, `'strict-dynamic'` and `'report-sample'`, `sandbox`, `report-uri`, `report-to` and the trusted types directives are never taken out. A nonce or hash next to `'unsafe-inline'` stays until `'unsafe-inline'` is gone, because taking it out first would switch inline code on.
+It begins with the same run and goes on only when the verdict is `holds`: every script passes under the policy, nothing is refused and nothing is unproven. Otherwise it prints that run and exits 1 or 3. Then it takes sources out of the policy in groups, runs the scripts under what is left, and splits a group that makes anything fail or refuse. A group is only left out when every run of it passes in every browser, with no script skipped or run another way, and each run is repeated three times first (`--repeat`), because a page may need a source on one load in three. A source counts as needed when it was tried alone. A directive that loses its last source says `'none'`. The words `'none'`, `'strict-dynamic'` and `'report-sample'`, `sandbox`, `report-uri`, `report-to` and the trusted types directives are never taken out. A nonce or hash next to `'unsafe-inline'` stays until `'unsafe-inline'` is gone, because taking it out first would switch inline code on.
 
 The smallest policy goes to `policy.min.txt` in the report folder. "Never needed" is only said for what the scripts visit: a source that only a page without a script needs is taken out too, so give `--pages` and read `coverage.txt`.
 
@@ -99,9 +99,16 @@ reads the policy with the evaluator of Google and the rules of this program, and
 - `bypassCSP` is switched off in every context, whatever the script or the config says, and the files that mention it are named. Service workers are blocked.
 - Chromium gets `--disable-features=LocalNetworkAccessChecks`: a page the hook answers has no network address, and Chromium would otherwise refuse its requests to a site on this machine.
 - The run with the policy begins in each browser with a canary page that has a policy of its own, and the browser must refuse its inline script. A browser that does not is not proven.
-- A script that answers a page of the site itself with `page.route`, or starts a browser with `connect` or `connectOverCDP`, is named: those pages carry no policy.
-- The policy of the site is taken out first, and the pages where there was one are named. A policy in a `<meta>` element stays, and is named.
+- Every page of the site that the browser gets must be one that the hook answered. A page that was not is named with the reason, and the run is not proven. That covers a page reached through a redirect (the hook answers the redirect, the browser follows it, and the page it lands on is not answered), a script that answers a page itself with `page.route`, one that clears the routes, and a browser started with `connect` or `connectOverCDP`.
+- The policy of the site, enforced or report only, is taken out in both runs, and the pages where there was one are named. A policy in a `<meta>` element stays, and makes that page not proven, because what it refuses cannot be told from the policy under test.
+- What the hook cannot see is not proven: a worker, a frame with a `srcdoc` document, `sandbox` in the policy, and `frame-ancestors` when a page of the site was framed.
+- A new tab and a popup are pages like the others.
+- Ctrl-C and `kill` stop the browsers and remove the files of the run. After `kill -9` the temporary folder and the browser profiles stay, and the browsers go on until the scripts end.
 - The policy is tested as a header. `report-uri` and `report-to` are left out, so nothing goes to your collector.
+
+### Nonces
+
+A nonce is new at each load. A policy file holds one text, so it cannot name it. When the policy has a nonce and the pages carry another one, the run ends with exit 4, `cannot be proven`, and says so. A policy with a nonce that the pages carry unchanged can be run, and `check` calls it weak.
 
 ### The site
 
@@ -135,7 +142,8 @@ One origin, without a path, a query or a user. The scripts may place orders, so 
 | 0 | Holds, for the scripts and pages that are named |
 | 1 | A script fails under the policy, or the policy refuses something, or `--strict` and a weak policy |
 | 2 | Wrong usage, a policy that is not one policy, a site that is refused |
-| 3 | Not proven, or it could not finish: a script that does not pass without the policy, a skipped script, a browser that did not run, a page of your list that no script visits, no page loaded, a run that took longer than `--timeout` |
+| 3 | Not proven, or it could not finish: a script that does not pass without the policy, a skipped script, two scripts with one name, a browser that did not run, a page that carries no policy, something the hook cannot see, a page of your list that no script visits, no page loaded, a run that took longer than `--timeout` |
+| 4 | Cannot be proven: the policy names a nonce, and the pages carry a new one at each load. A policy file cannot say that, so no run shows that it holds |
 
 ### Report
 

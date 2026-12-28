@@ -21,6 +21,8 @@ export type Event =
       ours: boolean;
     }
   | { t: 'unhooked'; time: number; how: string }
+  | { t: 'unapplied'; time: number; path: string; frame: 'main' | 'frame'; reason: string }
+  | { t: 'unseen'; time: number; what: string }
   | { t: 'overflow'; time: number; what: 'violations' | 'pages' };
 
 export const canaryPath = '/__cspprove/canary';
@@ -115,6 +117,19 @@ export function readEvent(line: string): Event | undefined {
     case 'unhooked': {
       const how = text(data['how']);
       return how === undefined ? undefined : { t: 'unhooked', time, how };
+    }
+    case 'unapplied': {
+      const path = text(data['path']);
+      const reason = text(data['reason']);
+      const frame =
+        data['frame'] === 'main' || data['frame'] === 'frame' ? data['frame'] : undefined;
+      return path === undefined || reason === undefined || frame === undefined
+        ? undefined
+        : { t: 'unapplied', time, path, frame, reason };
+    }
+    case 'unseen': {
+      const what = text(data['what']);
+      return what === undefined ? undefined : { t: 'unseen', time, what };
     }
     case 'overflow': {
       const what =

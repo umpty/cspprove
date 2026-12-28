@@ -53,6 +53,7 @@ function report(partial: Partial<Report> = {}): Report {
     outcome: outcomeOf(exit),
     exit,
     notes: [],
+    nonce: undefined,
     directory: 'cspprove-report',
     verbose: false,
     ...partial,
@@ -179,4 +180,17 @@ test('a policy with only gaps is not called weak, and quiet leaves the strength 
   const made = report({ policy: { file: 'p', sources: 2, left: [], strength: gaps } });
   assert.match(text(made), /^the policy has gaps$/m);
   assert.doesNotMatch(text(made, true), /the policy has gaps/);
+});
+
+test('a nonce that cannot be proven has its own outcome, exit code and line', () => {
+  const judgement = report().judgement;
+  assert.equal(exitCode(judgement, coverage, true), 4);
+  assert.equal(outcomeOf(4), 'cannot be proven');
+  const made = report({ exit: 4, outcome: 'cannot be proven', nonce: 'the policy names a nonce' });
+  assert.match(text(made), /^cannot be proven: the policy names a nonce$/m);
+  assert.doesNotMatch(text(made), /^holds for/m);
+  const value: unknown = JSON.parse(json(made));
+  assert.ok(typeof value === 'object' && value !== null);
+  assert.equal(Reflect.get(value, 'exit'), 4);
+  assert.equal(Reflect.get(value, 'cannotProve'), 'the policy names a nonce');
 });

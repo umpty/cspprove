@@ -123,3 +123,60 @@ test('says that Playwright is missing for scripts that have none', () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('scripts of one file are told apart by the titles of the groups around them', () => {
+  const result = (title: string) => ({
+    title,
+    file: 'a.spec.ts',
+    line: 5,
+    tests: [
+      {
+        projectName: 'scripts',
+        results: [{ status: 'passed', startTime: '2026-12-28T10:00:00.000Z', duration: 1 }],
+      },
+    ],
+  });
+  const report = {
+    suites: [
+      {
+        title: 'a.spec.ts',
+        suites: [
+          { title: 'en', specs: [result('shows')] },
+          { title: 'nl', specs: [result('shows')] },
+        ],
+      },
+    ],
+  };
+  const found: Found[] = [];
+  collect(report, found, (file) => file);
+  assert.deepEqual(
+    found.map(({ script }) => script.key),
+    ['a.spec.ts:5 en > shows', 'a.spec.ts:5 nl > shows'],
+  );
+  assert.deepEqual(
+    found.map(({ script }) => script.duplicate),
+    [false, false],
+  );
+});
+
+test('two scripts with one name stay two, and are marked', () => {
+  const same = {
+    title: 'shows',
+    file: 'a.spec.ts',
+    line: 5,
+    tests: [
+      {
+        projectName: 'scripts',
+        results: [{ status: 'passed', startTime: '2026-12-28T10:00:00.000Z', duration: 1 }],
+      },
+    ],
+  };
+  const found: Found[] = [];
+  collect({ specs: [same, same] }, found, (file) => file);
+  assert.equal(found.length, 2);
+  assert.deepEqual(
+    found.map(({ script }) => script.duplicate),
+    [true, true],
+  );
+  assert.notEqual(found[0]?.script.key, found[1]?.script.key);
+});

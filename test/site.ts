@@ -136,6 +136,39 @@ export async function startSite(first = 0): Promise<Site> {
         const extra = sometimes % 3 === 0 ? `<script src="${origins.rare}/rare.js"></script>` : '';
         return html(page('sometimes', `<h1 id="t">sometimes</h1>${extra}`));
       }
+      case '/plain':
+        return html(page('plain', '<h1 id="t">plain</h1>'));
+      case '/redir':
+        res.writeHead(302, { location: '/landed' });
+        return res.end();
+      case '/landed':
+        return html(
+          page('landed', `<h1 id="t">landed</h1><img src="${origins.rare}/landed.png" alt="">`),
+        );
+      case '/popup':
+        return html(
+          page('popup', `<h1 id="t">popup</h1><a id="a" target="_blank" href="/landed">open</a>`),
+        );
+      case '/ro':
+        return html(page('ro', `<h1 id="t">ro</h1><img src="${origins.rare}/ro.png" alt="">`), {
+          'content-security-policy-report-only': "default-src 'self'; img-src 'self'",
+        });
+      case '/srcdoc':
+        return html(
+          page(
+            'srcdoc',
+            `<h1 id="t">srcdoc</h1><iframe title="f" srcdoc="&lt;img src='${origins.rare}/srcdoc.png'&gt;"></iframe>`,
+          ),
+        );
+      case '/bw':
+        return html(
+          page(
+            'bw',
+            `<h1 id="t">bw</h1><script>const url = URL.createObjectURL(new Blob(['fetch("${origins.rare}/w.json").catch(() => 0)'], { type: 'text/javascript' })); new Worker(url);</script>`,
+          ),
+        );
+      case '/img':
+        return html(page('img', `<h1 id="t">img</h1><img src="${origins.rare}/img.png" alt="">`));
       case '/flood':
         return html(
           page(

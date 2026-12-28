@@ -146,10 +146,7 @@ test('what the run says about pages, refusals and the hook of the scripts', asyn
   assert.match(went.out, /the policy of the site was taken out first on 1 page: \/shop/);
   assert.match(went.out, /a meta element carries a policy as well, and it stays: \/shop/);
   assert.match(went.out, /script-src-elem http:\/\/cdn\.example\/a\.js {2}on \/shop {2}chromium/);
-  assert.match(
-    went.out,
-    /refused by another policy than this one\n {2}script-src-elem inline {2}on \/shop/,
-  );
+  assert.match(went.out, /script-src-elem inline {2}on \/shop {2}chromium/);
   assert.match(went.out, /script-src eval {2}on about: {2}chromium/);
   assert.doesNotMatch(went.out, /third\.example/);
   assert.match(
@@ -274,4 +271,80 @@ test('a page of the list that no script visited is named in the files of the rep
     /\/never {2}not in chromium/,
   );
   assert.match(result.out, /1 page in your list that no script visits/);
+});
+
+test('a page reached through a redirect, or not answered by the hook, is named as not proven', async () => {
+  const went = await go('drive');
+  assert.match(
+    went.out,
+    /chromium: \/landed was reached through a redirect, so it carries no policy/,
+  );
+  assert.match(
+    went.out,
+    /chromium: \/gone-by-unroute was not answered by the hook, so it carries no policy/,
+  );
+  assert.doesNotMatch(went.out, /elsewhere\.example/);
+  assert.doesNotMatch(went.out, /\/a\.png was/);
+  assert.doesNotMatch(went.out, /\/shop was (not|reached)/);
+});
+
+test('a redirect of the site is handed on, and in a browser that cannot do that the page still goes on', async () => {
+  const went = await go('drive');
+  assert.equal(at(went.driven, 'calls', 'redirect', '0', '0'), 'fulfill');
+  assert.equal(at(went.driven, 'calls', 'redirect', '0', '1', 'status'), 302);
+  const fallback = at(went.driven, 'calls', 'webkitRedirect', '0', '1');
+  assert.equal(at(fallback, 'status'), 200);
+  assert.match(String(at(fallback, 'body')), /http-equiv="refresh"/);
+  assert.equal(at(fallback, 'headers', 'content-security-policy'), policy);
+});
+
+test('a tab that is opened has no frame to ask for, and still gets the policy', async () => {
+  const went = await go('drive');
+  assert.equal(at(went.driven, 'calls', 'popup', '0', '0'), 'fulfill');
+});
+
+test('a refusal of a document that is only called about is kept', async () => {
+  const went = await go('drive');
+  assert.match(went.out, /img-src http:\/\/x\.example\/s\.png {2}on about:/);
+});
+
+test('a worker, and a frame of srcdoc, are named as not seen', async () => {
+  const went = await go('drive');
+  assert.match(went.out, /chromium: a worker was started: what it refuses is not seen/);
+  assert.match(
+    went.out,
+    /chromium: a frame with a document of its own \(srcdoc\): what it refuses may not be seen/,
+  );
+});
+
+test('every page of a context is asked a question before the context closes, so late refusals arrive', async () => {
+  const went = await go('drive');
+  assert.equal(at(went.driven, 'flushedBeforeClose'), true);
+});
+
+for (const [mode, what] of [
+  ['silentfail', 'a script that fails under the smaller policy without a refusal'],
+  ['skipped', 'a script that is skipped under the smaller policy'],
+] as const) {
+  test(`shrink never drops a source for ${what}`, async () => {
+    writeFileSync(join(project, 'big.txt'), "default-src 'self'; img-src data: https://x.example");
+    const result = await went('shrink', mode, [
+      '--policy',
+      join(project, 'big.txt'),
+      '--repeat',
+      '1',
+    ]);
+    assert.match(result.out, /^needed: .*img-src data:/m);
+    assert.doesNotMatch(
+      readFileSync(join(project, `report-${mode}`, 'policy.min.txt'), 'utf8'),
+      /^default-src 'none'; img-src 'none'/,
+    );
+  });
+}
+
+test('shrink does not start when a script was skipped already', async () => {
+  writeFileSync(join(project, 'none.txt'), "default-src 'self'");
+  const result = await went('shrink', 'skipped', ['--policy', join(project, 'none.txt')]);
+  assert.equal(result.status, 3, result.out);
+  assert.doesNotMatch(result.out, /^shrink$/m);
 });

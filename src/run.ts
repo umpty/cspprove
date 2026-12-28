@@ -8,6 +8,7 @@ import { assess } from './lint.ts';
 import { help, type Options, parse, readSmallFile, UsageError, usageLines } from './options.ts';
 import {
   forTest,
+  type Policy,
   PolicyError,
   parsePolicy,
   serialize,
@@ -76,6 +77,23 @@ function pageList(file: string, origin: string): string[] {
     throw new UsageError('the list of pages has more than 5000 pages');
   }
   return paths;
+}
+
+/** A nonce in the policy file stays the same, and a page that gives a new one at each load can never agree with it. */
+function mismatch(policy: Policy, runs: EngineRun[]): string | undefined {
+  const named = policy.directives
+    .flatMap(({ sources: list }) => list)
+    .map((source) => /^'nonce-(.+)'$/iu.exec(source)?.[1])
+    .filter((value): value is string => value !== undefined);
+  if (named.length === 0) {
+    return undefined;
+  }
+  const carried = runs
+    .flatMap((run) => run.events)
+    .flatMap((event) => (event.t === 'page' ? event.nonces : []));
+  return carried.some((value) => !named.includes(value))
+    ? 'the policy names a nonce and the pages carry another one, new at each load: a policy file cannot say it, so no run can show that it holds'
+    : undefined;
 }
 
 function coverageOf(
@@ -179,13 +197,20 @@ async function prove(options: Options, world: World): Promise<number> {
   const coverage = coverageOf(listed, judgement.pages, ran);
   const strength = assess(policy);
   let shrunk: Report['shrink'];
-  let exit = exitCode(judgement, coverage);
+  if (policy.directives.some(({ name }) => name === 'sandbox')) {
+    judgement.notProven.push('sandbox is in the policy: what it blocks is not seen');
+  }
   if (
-    options.command === 'shrink' &&
-    judgement.failures.length === 0 &&
-    judgement.refusals.length === 0 &&
-    ran.length > 0
+    policy.directives.some(({ name }) => name === 'frame-ancestors') &&
+    judgement.framed.length > 0
   ) {
+    judgement.notProven.push(
+      `frame-ancestors is in the policy and ${judgement.framed.join(', ')} was framed: what it blocks is not seen`,
+    );
+  }
+  const nonce = mismatch(policy, [...without, ...enforced]);
+  let exit = exitCode(judgement, coverage, nonce !== undefined);
+  if (options.command === 'shrink' && exit === 0 && ran.length > 0) {
     const holds = async (smallerText: string): Promise<boolean> => {
       for (const engine of ran) {
         const base = without.find((run) => run.engine === engine);
@@ -205,6 +230,7 @@ async function prove(options: Options, world: World): Promise<number> {
             compared === undefined ||
             compared.failures.length > 0 ||
             compared.refusals.length > 0 ||
+            compared.notProven.length > 0 ||
             compared.counts[0]?.with === undefined
           ) {
             return false;
@@ -241,6 +267,7 @@ async function prove(options: Options, world: World): Promise<number> {
     shrink: shrunk,
     outcome,
     exit,
+    nonce,
     notes: findBypass(scripts, config).map(
       (file) => `${file} asks for bypassCSP: it is switched off during the run`,
     ),

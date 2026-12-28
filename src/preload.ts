@@ -16,6 +16,7 @@ interface Frame {
 }
 interface Request {
   url(): string;
+  redirectedFrom(): unknown;
   resourceType(): string;
   isNavigationRequest(): boolean;
   frame(): Frame;
@@ -43,10 +44,12 @@ interface Routing {
 }
 interface Page extends Routing {
   evaluate(script: string): Promise<unknown>;
+  on(name: 'worker' | 'framenavigated', listener: (value: unknown) => void): unknown;
 }
 interface Context extends Routing {
   pages(): Page[];
   on(name: 'page', listener: (page: Page) => void): unknown;
+  on(name: 'response', listener: (response: unknown) => void): unknown;
   close(options?: unknown): Promise<void>;
   exposeBinding(name: string, handler: (source: unknown, data: unknown) => void): Promise<void>;
   addInitScript(script: string): Promise<void>;
@@ -128,16 +131,22 @@ function library(from: string): Library {
   return { chromium, firefox, webkit };
 }
 
+function isRequest(value: unknown): value is Request {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    ['url', 'redirectedFrom', 'isNavigationRequest', 'frame'].every(
+      (name) => typeof Reflect.get(value, name) === 'function',
+    )
+  );
+}
+
 function isType(value: unknown): value is BrowserType {
   return (
     typeof value === 'object' &&
     value !== null &&
     typeof Reflect.get(value, 'launch') === 'function'
   );
-}
-
-function normal(policy: string): string {
-  return policy.replace(/\s+/gu, ' ').trim();
 }
 
 function install(options: Settings): void {
@@ -176,7 +185,6 @@ function install(options: Settings): void {
   };
   const siteOrigin = new URL(options.site).origin;
   const policy = options.policy;
-  const ours = new Set([policy === null ? '' : normal(policy), normal(canaryPolicy)]);
   const done = new WeakSet<Context>();
   write({ t: 'hook', time: Date.now() });
 
@@ -194,12 +202,34 @@ function install(options: Settings): void {
   }
 
   const answering = new WeakSet<Route>();
+  const served = new WeakSet<object>();
+
+  /** A tab that was opened has no frame to ask for: it is a page of its own. */
+  function frameOf(request: Request): 'main' | 'frame' {
+    try {
+      return request.frame().parentFrame() === null ? 'main' : 'frame';
+    } catch {
+      return 'main';
+    }
+  }
+
+  function refresh(request: Request, location: string): string {
+    let target = location;
+    try {
+      target = new URL(location, request.url()).href;
+    } catch {
+      target = location;
+    }
+    const safe = target.replace(/&/gu, '&amp;').replace(/"/gu, '&quot;').replace(/</gu, '&lt;');
+    return `<!doctype html><meta http-equiv="refresh" content="0;url=${safe}">`;
+  }
 
   async function serve(route: Route): Promise<void> {
     answering.add(route);
     const request = route.request();
     const address = new URL(request.url());
     if (options.canary && address.pathname === canaryPath) {
+      served.add(request);
       await route.fulfill({
         status: 200,
         headers: { 'content-type': 'text/html', 'content-security-policy': canaryPolicy },
@@ -211,50 +241,29 @@ function install(options: Settings): void {
       await route.fallback();
       return;
     }
-    const frame = request.frame().parentFrame() === null ? 'main' : 'frame';
+    const frame = frameOf(request);
     const path = pagePath(request.url());
-    if (policy === null) {
+    const lost = (status: number | null) =>
       visit({
         t: 'page',
         time: Date.now(),
         path,
         frame,
-        status: null,
+        status,
         siteCsp: false,
         metaCsp: false,
         nonces: [],
       });
-      await route.continue();
-      return;
-    }
     let response: Response;
     try {
       response = await route.fetch({ maxRedirects: 0 });
     } catch {
-      visit({
-        t: 'page',
-        time: Date.now(),
-        path,
-        frame,
-        status: null,
-        siteCsp: false,
-        metaCsp: false,
-        nonces: [],
-      });
+      lost(null);
       await route.abort();
       return;
     }
     if (Number(response.headers()['content-length'] ?? 0) > 67_108_864) {
-      visit({
-        t: 'page',
-        time: Date.now(),
-        path,
-        frame,
-        status: null,
-        siteCsp: false,
-        metaCsp: false,
-        nonces: [],
-      });
+      lost(null);
       await route.abort();
       return;
     }
@@ -268,7 +277,9 @@ function install(options: Settings): void {
         headers[name] = value;
       }
     }
-    headers['content-security-policy'] = policy;
+    if (policy !== null) {
+      headers['content-security-policy'] = policy;
+    }
     const body = await response.body();
     const html = /text\/html/iu.test(headers['content-type'] ?? '')
       ? body.subarray(0, 262144).toString('utf8')
@@ -277,17 +288,25 @@ function install(options: Settings): void {
     const nonces = [...html.matchAll(/\snonce\s*=\s*["']?([^"'\s>]+)/giu)]
       .slice(0, 50)
       .map((hit) => hit[1] ?? '');
-    visit({
-      t: 'page',
-      time: Date.now(),
-      path,
-      frame,
-      status: response.status(),
-      siteCsp,
-      metaCsp,
-      nonces,
-    });
-    await route.fulfill({ status: response.status(), headers, body });
+    const status = response.status();
+    visit({ t: 'page', time: Date.now(), path, frame, status, siteCsp, metaCsp, nonces });
+    served.add(request);
+    try {
+      await route.fulfill({ status, headers, body });
+    } catch (error) {
+      const where = headers['location'] ?? headers['Location'];
+      if (status < 300 || status >= 400 || where === undefined) {
+        throw error;
+      }
+      const rest = Object.fromEntries(
+        Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'location'),
+      );
+      await route.fulfill({
+        status: 200,
+        headers: { ...rest, 'content-type': 'text/html' },
+        body: refresh(request, where),
+      });
+    }
   }
 
   /**
@@ -324,25 +343,71 @@ function install(options: Settings): void {
       );
   }
 
+  const said = new Set<string>();
+  function unseen(what: string): void {
+    if (!said.has(what)) {
+      said.add(what);
+      write({ t: 'unseen', time: Date.now(), what });
+    }
+  }
+
+  /** Every page of the site that the browser got must be one that the hook answered. */
+  function applied(value: unknown): void {
+    if (policy === null || typeof value !== 'object' || value === null) {
+      return;
+    }
+    const call = (name: string): unknown => {
+      const method = Reflect.get(value, name);
+      return typeof method === 'function' ? Reflect.apply(method, value, []) : undefined;
+    };
+    const request = call('request');
+    if (!isRequest(request)) {
+      return;
+    }
+    const url = String(call('url'));
+    const status = Number(call('status'));
+    if (!request.isNavigationRequest() || new URL(url).origin !== siteOrigin) {
+      return;
+    }
+    if ((status >= 300 && status < 400) || served.has(request)) {
+      return;
+    }
+    const reason = request.redirectedFrom()
+      ? 'reached through a redirect'
+      : 'not answered by the hook';
+    visitUnapplied(pagePath(url), frameOf(request), reason);
+  }
+
+  function visitUnapplied(path: string, frame: 'main' | 'frame', reason: string): void {
+    unseenKey(`${path} ${reason}`, () =>
+      write({ t: 'unapplied', time: Date.now(), path, frame, reason }),
+    );
+  }
+
+  function unseenKey(key: string, then: () => void): void {
+    if (!said.has(key)) {
+      said.add(key);
+      then();
+    }
+  }
+
   /** What a page reports about a refusal. The page is not trusted: anything may arrive. */
   function record(data: unknown): void {
     const report = typeof data === 'string' ? object(JSON.parse(data)) : undefined;
     if (typeof report?.['document'] !== 'string' || typeof report['blocked'] !== 'string') {
       return;
     }
-    const where = new URL(report['document'], 'about:blank');
-    const own =
-      where.protocol === 'about:' || where.protocol === 'blob:' || where.protocol === 'data:';
-    if (!own && where.origin !== siteOrigin) {
+    const bare = /^(about|blob|data)(?::|$)/u.exec(report['document']);
+    if (bare === null && new URL(report['document']).origin !== siteOrigin) {
       return;
     }
-    const path = own ? where.protocol : pagePath(report['document']);
+    const path = bare === null ? pagePath(report['document']) : `${bare[1]}:`;
     const blocked = /^[a-z][a-z0-9+.-]*:\/\//iu.test(report['blocked'])
       ? cleanAddress(report['blocked'])
       : report['blocked'].slice(0, 40);
     const directive = String(report['directive']).slice(0, 40);
     const disposition = String(report['disposition']).slice(0, 10);
-    const mine = ours.has(normal(String(report['policy'])));
+    const mine = policy !== null;
     if (room('violations', [path, blocked, directive, disposition, mine].join('\n'))) {
       write({
         t: 'violation',
@@ -371,10 +436,28 @@ function install(options: Settings): void {
     await context.addInitScript(inPage);
     await context.route((url: URL) => url.origin === siteOrigin, serve);
     watch(context);
-    for (const page of context.pages()) {
+    const look = (page: Page) => {
       watch(page);
+      page.on('worker', () => unseen('a worker was started: what it refuses is not seen'));
+      page.on('framenavigated', (frame) => {
+        const url =
+          typeof frame === 'object' && frame !== null ? Reflect.get(frame, 'url') : undefined;
+        if (typeof url === 'function' && Reflect.apply(url, frame, []) === 'about:srcdoc') {
+          unseen('a frame with a document of its own (srcdoc): what it refuses may not be seen');
+        }
+      });
+    };
+    for (const page of context.pages()) {
+      look(page);
     }
-    context.on('page', watch);
+    context.on('page', look);
+    context.on('response', (value) => {
+      try {
+        applied(value);
+      } catch {
+        return;
+      }
+    });
     const close = context.close.bind(context);
     context.close = async (closing?: unknown) => {
       await flush(context);

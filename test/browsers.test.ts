@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fixtures, type Harness, harness, type Stop } from './harness.ts';
 
+const every = process.env['CI'] === undefined ? ['chromium'] : ['chromium', 'firefox', 'webkit'];
 const slow = { timeout: 1_800_000 };
 const scripts = join(fixtures, 'e2e');
 const config = join(fixtures, 'playwright.config.ts');
@@ -21,11 +22,11 @@ after(async () => {
 });
 
 function run(args: string[], policy: string, stop?: Stop) {
-  return lab.cspprove(
-    args.includes('--config') ? args : [...args, '--config', config],
-    policy,
-    stop,
-  );
+  const withConfig = args.includes('--config') ? args : [...args, '--config', config];
+  const withBrowsers = withConfig.includes('--browsers')
+    ? withConfig
+    : [...withConfig, '--browsers', every.join(',')];
+  return lab.cspprove(withBrowsers, policy, stop);
 }
 
 function document(text: string): Record<string, unknown> {
@@ -36,14 +37,18 @@ function document(text: string): Record<string, unknown> {
 
 test('a policy that lets every script pass, a page that no script visits', slow, async () => {
   const result = await run(
-    ['run', '--site', 'SITE', '--scripts', scripts, '--browsers', 'chromium', '--json'],
+    ['run', '--site', 'SITE', '--scripts', scripts, '--browsers', every.join(','), '--json'],
     good,
   );
   const report = document(result.stdout);
   assert.equal(report['outcome'], 'holds');
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(report['engines'], [
-    { engine: 'chromium', without: { passed: 7, total: 7 }, with: { passed: 7, total: 7 } },
+    ...every.map((engine) => ({
+      engine,
+      without: { passed: 7, total: 7 },
+      with: { passed: 7, total: 7 },
+    })),
   ]);
   assert.deepEqual(report['holdsFor'], { scripts: 7, pages: 7 });
 });
@@ -85,18 +90,18 @@ test(
     const bad =
       "default-src 'none'; script-src 'self' 'unsafe-inline' CDN RARE; style-src 'self' 'unsafe-inline' CDN; img-src 'self' data: CDN; font-src CDN";
     const result = await run(
-      ['run', '--site', 'SITE', '--scripts', scripts, '--browsers', 'chromium'],
+      ['run', '--site', 'SITE', '--scripts', scripts, '--browsers', every.join(',')],
       bad,
     );
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stdout, /with policy 6 of 7 pass/);
     assert.match(
       result.stdout,
-      /checkout\.spec\.ts:3 {2}chromium {2}script-src-elem refused http:\/\/localhost:\d+\/pay\.js/,
+      /checkout\.spec\.ts:3 {2}[a-z, ]+ {2}script-src-elem refused http:\/\/localhost:\d+\/pay\.js/,
     );
     assert.match(
       result.stdout,
-      /img-src http:\/\/localhost:\d+\/decor\.png {2}on \/silent {2}chromium {2}seen by silent\.spec\.ts:3/,
+      /img-src http:\/\/localhost:\d+\/decor\.png {2}on \/silent {2}[a-z, ]+ {2}seen by silent\.spec\.ts:3/,
     );
     assert.match(result.stdout, /^does not hold: 1 script fail and 2 things refused$/m);
     assert.doesNotMatch(result.stdout, /^holds for/m);
@@ -106,7 +111,7 @@ test(
 test('a script that asks to bypass the policy is not believed', slow, async () => {
   const lacking = good.replace(' PAY', '');
   const result = await run(
-    ['run', '--site', 'SITE', '--scripts', join(fixtures, 'bypass'), '--browsers', 'chromium'],
+    ['run', '--site', 'SITE', '--scripts', join(fixtures, 'bypass'), '--browsers', every.join(',')],
     lacking,
   );
   assert.equal(result.status, 1, result.stdout);
@@ -116,7 +121,7 @@ test('a script that asks to bypass the policy is not believed', slow, async () =
   );
   assert.match(
     result.stdout,
-    /bypass\.spec\.ts:5 {2}chromium {2}script-src-elem refused http:\/\/localhost:\d+\/pay\.js/,
+    /bypass\.spec\.ts:5 {2}[a-z, ]+ {2}script-src-elem refused http:\/\/localhost:\d+\/pay\.js/,
   );
 });
 
@@ -130,7 +135,7 @@ test('cookies and tokens of the site never reach the output or the files', slow,
       '--scripts',
       join(fixtures, 'secrets'),
       '--browsers',
-      'chromium',
+      every.join(','),
       '--verbose',
     ],
     lacking,
@@ -143,7 +148,7 @@ test('cookies and tokens of the site never reach the output or the files', slow,
   assert.match(result.stdout, /secrets\/cookie\.spec\.ts|cookie\.spec\.ts:3/);
   assert.match(
     result.stdout,
-    /cookie\.spec\.ts:3 {2}chromium {2}img-src refused http:\/\/localhost:\d+\/decor\.png/,
+    /cookie\.spec\.ts:3 {2}[a-z, ]+ {2}img-src refused http:\/\/localhost:\d+\/decor\.png/,
   );
 });
 
@@ -153,17 +158,29 @@ test(
   async () => {
     const nonce = "default-src 'none'; script-src 'nonce-fixed'; img-src 'self'";
     const result = await run(
-      ['run', '--site', 'SITE', '--scripts', join(fixtures, 'pages'), '--browsers', 'chromium'],
+      [
+        'run',
+        '--site',
+        'SITE',
+        '--scripts',
+        join(fixtures, 'pages'),
+        '--browsers',
+        every.join(','),
+      ],
       nonce,
     );
-    assert.equal(result.status, 0, result.stdout);
+    assert.equal(result.status, 3, result.stdout);
+    assert.match(
+      result.stdout,
+      /\/meta-csp carries a policy in a meta element, so what it refuses cannot be told/,
+    );
+    assert.doesNotMatch(result.stdout, /^holds for/m);
     assert.match(result.stdout, /the policy of the site was taken out first on 1 page: \/own-csp/);
     assert.match(
       result.stdout,
       /a meta element carries a policy as well, and it stays: \/meta-csp/,
     );
     assert.match(result.stdout, /the nonce is the same in two loads of \/nonce-static/);
-    assert.doesNotMatch(result.stdout, /refused by another policy/);
     assert.match(
       result.stdout,
       /high {2}script-src {2}a nonce written in the policy is the same in every answer/,
@@ -173,7 +190,7 @@ test(
 
 test('scripts that open no browser prove nothing', slow, async () => {
   const result = await run(
-    ['run', '--site', 'SITE', '--scripts', join(fixtures, 'empty'), '--browsers', 'chromium'],
+    ['run', '--site', 'SITE', '--scripts', join(fixtures, 'empty'), '--browsers', every.join(',')],
     good,
   );
   assert.equal(result.status, 3, result.stdout);
@@ -184,15 +201,23 @@ test('scripts that open no browser prove nothing', slow, async () => {
 
 test('a run that takes too long is stopped, and nothing of it is left', slow, async () => {
   const result = await run(
-    ['run', '--site', 'SITE', '--scripts', scripts, '--browsers', 'chromium', '--timeout', '1'],
+    [
+      'run',
+      '--site',
+      'SITE',
+      '--scripts',
+      scripts,
+      '--browsers',
+      every.join(','),
+      '--timeout',
+      '1',
+    ],
     good,
   );
   assert.equal(result.status, 3, result.stdout);
   assert.match(result.stdout, /ran longer than 1 seconds and was stopped/);
   assert.equal(await stillRunning(), '');
 });
-
-const every = process.env['CI'] === undefined ? ['chromium'] : ['chromium', 'firefox', 'webkit'];
 
 test('the browsers one after the other, all three on a worker', slow, async () => {
   const result = await run(
@@ -236,7 +261,7 @@ test(
       '--config',
       only,
       '--browsers',
-      'chromium',
+      every.join(','),
       '--repeat',
       '2',
       '--verbose',
@@ -253,14 +278,34 @@ test(
     assert.ok(!/script-src[^;]*unsafe-inline/u.test(smallest), smallest);
     assert.ok(statSync(join(result.out, 'policy.min.txt')).mode % 0o1000 === 0o600);
     const again = await run(
-      ['run', '--site', 'SITE', '--scripts', scripts, '--config', only, '--browsers', 'chromium'],
+      [
+        'run',
+        '--site',
+        'SITE',
+        '--scripts',
+        scripts,
+        '--config',
+        only,
+        '--browsers',
+        every.join(','),
+      ],
       smallest,
     );
     assert.equal(again.status, 0, again.stdout);
     const without = smallest.replace(` ${lab.site.pay}`, '');
     assert.notEqual(without, smallest, 'the policy had no source for the payment script');
     const missing = await run(
-      ['run', '--site', 'SITE', '--scripts', scripts, '--config', only, '--browsers', 'chromium'],
+      [
+        'run',
+        '--site',
+        'SITE',
+        '--scripts',
+        scripts,
+        '--config',
+        only,
+        '--browsers',
+        every.join(','),
+      ],
       without,
     );
     assert.equal(missing.status, 1, missing.stdout);
@@ -272,7 +317,15 @@ test(
   slow,
   async () => {
     const result = await run(
-      ['run', '--site', 'SITE', '--scripts', join(fixtures, 'flood'), '--browsers', 'chromium'],
+      [
+        'run',
+        '--site',
+        'SITE',
+        '--scripts',
+        join(fixtures, 'flood'),
+        '--browsers',
+        every.join(','),
+      ],
       "default-src 'none'; script-src 'unsafe-inline'",
     );
     assert.equal(result.status, 1, result.stdout);
@@ -329,7 +382,7 @@ test('a source that a page needs one load in three is not left out', slow, async
       '--scripts',
       join(fixtures, 'sometimes'),
       '--browsers',
-      'chromium',
+      every.join(','),
       '--repeat',
       '3',
     ],
@@ -351,7 +404,17 @@ test('a config that is not an ES module of its own is read the same', slow, asyn
     "export default { testMatch: ['home.spec.ts', 'shop.spec.ts'], timeout: 120000, expect: { timeout: 20000 } };\n",
   );
   const result = await run(
-    ['run', '--site', 'SITE', '--scripts', scripts, '--config', plain, '--browsers', 'chromium'],
+    [
+      'run',
+      '--site',
+      'SITE',
+      '--scripts',
+      scripts,
+      '--config',
+      plain,
+      '--browsers',
+      every.join(','),
+    ],
     good,
   );
   assert.equal(result.status, 0, result.stdout);
@@ -375,7 +438,15 @@ test(
   slow,
   async () => {
     const result = await run(
-      ['run', '--site', 'SITE', '--scripts', join(fixtures, 'sleepy'), '--browsers', 'chromium'],
+      [
+        'run',
+        '--site',
+        'SITE',
+        '--scripts',
+        join(fixtures, 'sleepy'),
+        '--browsers',
+        every.join(','),
+      ],
       good,
       {
         after: 6000,
@@ -415,3 +486,83 @@ test(
     );
   },
 );
+
+const own = "default-src 'self'";
+const named = (name: string) => ['run', '--site', 'SITE', '--scripts', join(fixtures, name)];
+
+test(
+  'a page reached through a redirect is not proven, and the script does not fail',
+  slow,
+  async () => {
+    const result = await run(named('redirect'), own);
+    assert.equal(result.status, 3, result.stdout);
+    assert.match(result.stdout, /\/landed.*(redirect)/);
+    assert.doesNotMatch(result.stdout, /^holds for/m);
+    assert.doesNotMatch(result.stdout, /fails under the policy/);
+  },
+);
+
+test(
+  'a link that opens a new tab works, and the page of the tab is under the policy',
+  slow,
+  async () => {
+    const result = await run(named('popup'), own);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/landed\.png {2}on \/landed/);
+    assert.doesNotMatch(result.stdout, /without the policy/);
+  },
+);
+
+test('a site that only reports does not hide what the policy refuses', slow, async () => {
+  const result = await run(named('readonly'), own);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/ro\.png {2}on \/ro/);
+});
+
+test('a frame with its own document is looked at, or not proven', slow, async () => {
+  const result = await run(named('srcdoc'), own);
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.doesNotMatch(result.stdout, /^holds for/m);
+});
+
+test('a worker from a blob is not proven', slow, async () => {
+  const result = await run(
+    named('worker'),
+    "default-src 'self'; script-src 'self'; worker-src blob:; script-src-elem 'self' 'unsafe-inline'",
+  );
+  assert.equal(result.status, 3, result.stdout);
+  assert.match(result.stdout, /a worker was started/);
+});
+
+test('a script that clears the routes is not proven', slow, async () => {
+  const result = await run(named('unroute'), own);
+  assert.equal(result.status, 3, result.stdout);
+  assert.doesNotMatch(result.stdout, /^holds for/m);
+});
+
+test(
+  'a nonce that changes with every load cannot be proven, and has an exit code of its own',
+  slow,
+  async () => {
+    const result = await run(named('nonce'), "script-src 'nonce-abc' 'strict-dynamic'");
+    assert.equal(result.status, 4, result.stdout);
+    assert.match(result.stdout, /^cannot be proven: .*nonce/m);
+  },
+);
+
+test('two scripts with one line and one title are told apart by their groups', slow, async () => {
+  const result = await run(named('same'), own);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /without policy 2 of 2 pass {3}with policy 2 of 2 pass/);
+  assert.match(result.stdout, /img-src .*\/img\.png {2}on \/img .*seen by same\.spec\.ts:5/);
+  assert.doesNotMatch(result.stdout, /more than once/);
+});
+
+test('a host without a scheme refuses in every browser', slow, async () => {
+  const result = await run(
+    named('e2e'),
+    `default-src 'self'; script-src 'self' 'unsafe-inline' ${lab.site.cdn.replace('http://', '')} ${lab.site.pay.replace('http://', '')} ${lab.site.rare.replace('http://', '')}; style-src 'self' 'unsafe-inline'; img-src 'self' data:`,
+  );
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/pic\.png/);
+});

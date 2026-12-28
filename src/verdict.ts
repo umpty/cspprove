@@ -27,7 +27,7 @@ export interface Judgement {
   counts: Counts[];
   failures: Failure[];
   refusals: Refusal[];
-  otherPolicy: Refusal[];
+  framed: string[];
   notProven: string[];
   pages: Map<string, string[]>;
   siteCsp: string[];
@@ -78,7 +78,7 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
     counts: [],
     failures: [],
     refusals: [],
-    otherPolicy: [],
+    framed: [],
     notProven: [],
     pages: new Map(),
     siteCsp: [],
@@ -89,7 +89,6 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
   };
   const failures = new Map<string, Failure>();
   const refusals = new Map<string, Refusal>();
-  const others = new Map<string, Refusal>();
   const proven = new Set<string>();
   for (const run of enforced) {
     const before = without.find((candidate) => candidate.engine === run.engine);
@@ -130,8 +129,17 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
       if (is?.status === 'passed') {
         withPassed += 1;
       }
+      const twin = was?.duplicate === true || is?.duplicate === true;
+      if (twin) {
+        push(
+          result.notProven,
+          `${label} in ${run.engine}: runs more than once under one name, and cannot be told apart`,
+        );
+      }
       if (was?.status === 'passed' && is?.status === 'passed') {
-        clean.add(key);
+        if (!twin) {
+          clean.add(key);
+        }
       } else if (was?.status === 'passed' && is !== undefined && failing.has(is.status)) {
         const reasons = refusalsOf(run, is);
         const failure = failures.get(label) ?? { script: label, engines: [], reason: '' };
@@ -164,27 +172,22 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
         }
         if (event.metaCsp) {
           push(result.metaCsp, event.path);
+          push(
+            result.notProven,
+            `${run.engine}: ${event.path} carries a policy in a meta element, so what it refuses cannot be told from the policy under test`,
+          );
+        }
+        if (event.frame === 'frame') {
+          push(result.framed, event.path);
         }
       } else if (
         event.t === 'violation' &&
+        event.ours &&
         event.path !== canaryPath &&
         event.disposition === 'enforce'
       ) {
-        const was =
-          event.ours &&
-          before.events.some(
-            (old) =>
-              old.t === 'violation' &&
-              old.directive === event.directive &&
-              old.blocked === event.blocked &&
-              old.path === event.path,
-          );
-        if (was) {
-          continue;
-        }
-        const target = event.ours ? refusals : others;
         const key = `${event.directive}\n${event.blocked}\n${event.path}`;
-        const entry = target.get(key) ?? {
+        const entry = refusals.get(key) ?? {
           directive: event.directive,
           blocked: event.blocked,
           page: event.path,
@@ -198,7 +201,7 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
         if (script !== undefined && !entry.scripts.includes(script)) {
           entry.scripts.push(script);
         }
-        target.set(key, entry);
+        refusals.set(key, entry);
       } else if (event.t === 'context') {
         for (const name of event.overrides) {
           const note = 'a script asked for bypassCSP: it was switched off';
@@ -206,6 +209,13 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
             result.notes.push(note);
           }
         }
+      } else if (event.t === 'unapplied') {
+        push(
+          result.notProven,
+          `${run.engine}: ${event.path} was ${event.reason}, so it carries no policy`,
+        );
+      } else if (event.t === 'unseen') {
+        push(result.notProven, `${run.engine}: ${event.what}`);
       } else if (event.t === 'overflow') {
         result.notProven.push(
           `${run.engine}: more ${event.what === 'pages' ? 'page loads' : 'different refusals'} than are kept in one process, the rest was not looked at`,
@@ -242,7 +252,6 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
   }
   result.failures = [...failures.values()];
   result.refusals = [...refusals.values()];
-  result.otherPolicy = [...others.values()];
   result.holdsFor = { scripts: proven.size, pages: result.pages.size };
   return result;
 }

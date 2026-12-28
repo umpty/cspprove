@@ -2,7 +2,15 @@ import type { EngineRun, Script } from '../src/engine.ts';
 import type { Event } from '../src/events.ts';
 
 export function script(label: string, status: Script['status'], start: number, error = ''): Script {
-  return { key: `${label} title`, label, status, start, end: start + 1000, error };
+  return {
+    key: `${label} title`,
+    label,
+    status,
+    duplicate: false,
+    start,
+    end: start + 1000,
+    error,
+  };
 }
 
 export function run(

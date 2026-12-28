@@ -2,7 +2,7 @@
 export const library = `
 const state = { launches: [], contexts: [] };
 function page(context) {
-  return { routes: [], context() { return context; }, async evaluate() { return 0; }, async route(match, handler) { this.routes.push({ match, handler }); } };
+  return { routes: [], listeners: {}, evaluated: 0, context() { return context; }, on(name, listener) { this.listeners[name] = listener; }, async evaluate() { this.evaluated += 1; return 0; }, async route(match, handler) { this.routes.push({ match, handler }); } };
 }
 function context(options) {
   const made = {
@@ -12,7 +12,8 @@ function context(options) {
     async route(match, handler) { this.routes.push({ match, handler }); },
     async exposeBinding(name, handler) { this.bindings[name] = handler; },
     async addInitScript(script) { this.scripts.push(script); },
-    async close() { this.closed = true; },
+    async close() { this.closed = true; this.flushedBeforeClose = this.list.length > 0 && this.list.every((one) => one.evaluated > 0); },
+    async unrouteAll() { this.routes = []; },
   };
   state.contexts.push(made);
   return made;
@@ -51,31 +52,35 @@ const mode = process.env.STUB;
 
 function route(options) {
   const calls = [];
+  const request = {
+    url: () => options.url,
+    method: () => options.method ?? 'GET',
+    resourceType: () => options.type ?? 'document',
+    isNavigationRequest: () => (options.type ?? 'document') === 'document',
+    redirectedFrom: () => options.from ?? null,
+    frame: () => {
+      if (options.popup) throw new Error('Frame for this navigation request is not available');
+      return { parentFrame: () => (options.frame ? {} : null) };
+    },
+  };
   return {
     calls,
-    request() {
-      return {
-        url: () => options.url,
-        resourceType: () => options.type ?? 'document',
-        isNavigationRequest: () => true,
-        frame: () => ({ parentFrame: () => (options.frame ? {} : null) }),
-      };
-    },
+    request() { return request; },
     async fetch() {
       if (options.fail) throw new Error('refused to connect');
       const response = options.response;
       return { status: () => response.status, headers: () => response.headers, body: async () => Buffer.from(response.body) };
     },
-    async fulfill(given) { calls.push(['fulfill', given]); },
+    async fulfill(given) { if (options.noRedirect && given.status >= 300 && given.status < 400) throw new Error('Cannot fulfill with redirect status'); calls.push(['fulfill', given]); },
     async continue() { calls.push(['continue']); },
     async fallback() { calls.push(['fallback']); },
     async abort() { calls.push(['abort']); },
   };
 }
 
-function write() {
+function write(result = 'passed') {
   const path = require('node:path');
-  const tests = [{ project: 'scripts', status: 'passed', dir: /"scripts":"([^"]+)"/.exec(config)[1], name: 'one.spec.ts' }];
+  const tests = [{ project: 'scripts', status: result, dir: /"scripts":"([^"]+)"/.exec(config)[1], name: 'one.spec.ts' }];
   if (canary) tests.push({ project: 'cspprove-canary', status: 'passed', dir: /"canary":"([^"]+)"/.exec(config)[1], name: 'canary.spec.mjs' });
   const specs = tests.map((test, index) => ({
     title: 'one',
@@ -102,10 +107,28 @@ async function drive() {
     broken: route({ url: site + '/broken', fail: true }),
     huge: route({ url: site + '/huge', response: { status: 200, headers: { 'content-length': '999999999', 'content-type': 'text/html' }, body: 'x' } }),
     picture: route({ url: site + '/a.png', type: 'image' }),
-    canary: route({ url: site + '/__cspprove/canary' }),
+    canary: route({ url: site + '/__cspprove/canary', response: answer }),
   };
   for (const one of Object.values(pages)) await serve(one);
+  const redirect = route({ url: site + '/redir', response: { status: 302, headers: { location: '/landed' }, body: '' } });
+  const webkitRedirect = route({ url: site + '/redir2', noRedirect: true, response: { status: 302, headers: { location: '/landed' }, body: '' } });
+  const posted = route({ url: site + '/login', method: 'POST', response: { status: 303, headers: { location: '/in' }, body: '' } });
+  const popup = route({ url: site + '/popup', popup: true, response: { ...answer, headers: { 'content-type': 'text/html' } } });
+  for (const one of [redirect, webkitRedirect, posted, popup]) await serve(one);
+  pages.redirect = redirect;
+  pages.webkitRedirect = webkitRedirect;
+  pages.posted = posted;
+  pages.popup = popup;
   driven.calls = Object.fromEntries(Object.entries(pages).map(([name, one]) => [name, one.calls]));
+  const answered = (one, status = 200) => ({ request: () => one.request(), url: () => one.request().url(), status: () => status });
+  const respond = context.listeners.response;
+  for (const name of ['shop', 'frame', 'popup']) respond(answered(pages[name]));
+  respond(answered(pages.redirect, 302));
+  const landed = route({ url: site + '/landed', from: pages.redirect.request(), response: answer });
+  respond(answered(landed));
+  respond(answered(route({ url: site + '/gone-by-unroute' })));
+  respond(answered(route({ url: 'http://elsewhere.example/page' })));
+  respond(answered(route({ url: site + '/a.png', type: 'image' })));
   const report = context.bindings.__cspproveReport;
   const send = (data) => report({}, typeof data === 'string' ? data : JSON.stringify(data));
   const policy = settings.policy;
@@ -118,6 +141,7 @@ async function drive() {
   send({ document: site + '/shop', blocked: 'inline', directive: 'script-src-elem', disposition: 'enforce', policy: 'img-src none' });
   send({ document: 'http://third.example/page', blocked: 'inline', directive: 'script-src', disposition: 'enforce', policy });
   if (policy !== null) send({ document: 'about:srcdoc', blocked: 'eval', directive: 'script-src', disposition: 'enforce', policy });
+  send({ document: 'about', blocked: 'http://x.example/s.png', directive: 'img-src', disposition: 'enforce', policy });
   send('not json');
   send({ document: 3 });
   if (mode === 'flood' && policy !== null) {
@@ -137,7 +161,14 @@ async function drive() {
   driven.persistent = persistent.options;
   await playwright.webkit.connect('ws://x');
   await playwright.webkit.connectOverCDP('http://x');
+  const fresh = { listeners: {}, routes: [], on(name, listener) { this.listeners[name] = listener; }, async route() {}, async evaluate() { return 0; } };
+  context.listeners.page(fresh);
+  fresh.listeners.worker({ url: () => 'blob:http://x/uuid' });
+  fresh.listeners.framenavigated({ url: () => 'about:srcdoc' });
+  const pending = { evaluated: 0, async evaluate() { this.evaluated += 1; return 0; } };
+  context.list.push(pending);
   await context.close();
+  driven.flushedBeforeClose = pending.evaluated > 0;
   await browser.close();
   fs.writeFileSync(process.env.DRIVEN, JSON.stringify(driven));
 }
@@ -153,7 +184,18 @@ async function shrinkable() {
   }
 }
 
+async function quiet() {
+  const line = (event) => fs.appendFileSync(settings.events, JSON.stringify({ time: Date.now(), ...event }) + '\\n');
+  line({ t: 'context', engine: 'chromium', overrides: [] });
+  line({ t: 'page', path: '/', frame: 'main', status: 200, siteCsp: false, metaCsp: false, nonces: [] });
+  if (canary) line({ t: 'violation', path: '/__cspprove/canary', blocked: 'inline', directive: 'script-src-elem', disposition: 'enforce', ours: true });
+  const lacking = settings.policy !== null && !/img-src[^;]*data:/.test(settings.policy);
+  write(lacking ? (mode === 'silentfail' ? 'failed' : 'skipped') : 'passed');
+  process.exit(0);
+}
+
 (async () => {
+  if (mode === 'silentfail' || mode === 'skipped') await quiet();
   if (mode === 'shrinkable') await shrinkable();
   if (mode === 'drive' || mode === 'flood') await drive();
   if (mode === 'sleep') await new Promise((resolve) => setTimeout(resolve, 60000));

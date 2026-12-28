@@ -78,7 +78,7 @@ As the template: `npm install --global --allow-remote=root` from the release, an
 | The policy file | At most 64 KiB, one policy, no control or invisible characters, no report-only |
 | `--pages`, `--config` | At most 1 MiB. A page of another origin is refused |
 | The scripts | Run as code with your rights, as `playwright test` does. They are yours. The browser that they start gets the policy, whatever the script asks for |
-| Responses of the site | Read at most 256 KiB of a page, for a meta policy and nonces. A page of more than 64 MiB is not served. Refusals are written once per page, address and directive, at most 2000 per process, page loads at most 20000, and the rest is said and makes the run unproven |
+| Responses of the site | Read at most 256 KiB of a page, for a meta policy and nonces. A page that announces more than 64 MiB is not served. One that does not announce its length is read whole (issue open). Refusals are written once per page, address and directive, at most 2000 per process, page loads at most 20000, and the rest is said and makes the run unproven |
 | Playwright's report and the events file | Parsed into typed values. A file that is too large or missing is a run that did not finish, never an empty result |
 | Output | Addresses lose user, query and fragment. Long mixed path segments become `:id`. Cookies and tokens in messages are hidden. Control and invisible characters are written out. All of it goes through one module |
 
@@ -86,8 +86,9 @@ What it does not defend against: scripts that act on a site. It does what they d
 
 ## Deviations
 
+- A page reached through a redirect is not tested under the policy: Playwright does not hand the second request to a route, so the page is named as not proven.
 - Linux and macOS only, so `.github/platforms` has no Windows. The runner of the scripts is stopped by its process group, which Windows does not have, and the tests use `pgrep`, links and file modes. A later slice can bring it.
-- `run` does not stop and resume: a run is short, and its parts (without, with, canary) are fast. A run that is stopped leaves nothing behind, except after `kill -9`: the temporary folder of the run stays, and so may the browsers of a run in progress until they finish or reach `--timeout`.
+- `run` does not stop and resume: a run is short, and its parts (without, with, canary) are fast. A run that is stopped by a signal leaves nothing behind. After `kill -9` the temporary folder and the browser profiles stay, and the browsers go on until the scripts end: the time limit lives in the process that was killed.
 - No rate limit or user agent of its own: it sends no requests itself. The browser sends what the scripts make it send, and the hook only changes the answers.
 - The audit trail is the report: pages, refusals and scripts per browser, and nothing about single requests.
 

@@ -21,6 +21,7 @@ const headerName = /^content-security-policy(-report-only)?\s*:/iu;
 /** Directives whose words are not sources, or that send things out of the test. */
 const untouched = new Set([
   'sandbox',
+  'frame-ancestors',
   'report-uri',
   'report-to',
   'trusted-types',

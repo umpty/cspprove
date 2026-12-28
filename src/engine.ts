@@ -21,6 +21,8 @@ export interface Script {
   key: string;
   label: string;
   status: Status;
+  /** Another script of the same run has the same name. */
+  duplicate: boolean;
   start: number;
   end: number;
   error: string;
@@ -181,9 +183,37 @@ export interface Found {
 }
 
 /** The results in the JSON report of Playwright, whatever else is in it. */
-export function collect(suite: unknown, found: Found[], name: (file: string) => string): void {
-  const data = object(suite);
-  for (const spec of list(data?.['specs'])) {
+export function collect(report: unknown, found: Found[], name: (file: string) => string): void {
+  const before = found.length;
+  const data = object(report);
+  visit({ specs: data?.['specs'] }, [], found, name);
+  for (const file of list(data?.['suites'])) {
+    visit(object(file), [], found, name, true);
+  }
+  const seen = new Map<string, number>();
+  for (const { project, script } of found.slice(before)) {
+    seen.set(`${project}\n${script.key}`, (seen.get(`${project}\n${script.key}`) ?? 0) + 1);
+  }
+  const index = new Map<string, number>();
+  for (const { project, script } of found.slice(before)) {
+    const key = `${project}\n${script.key}`;
+    if ((seen.get(key) ?? 0) > 1) {
+      const nth = (index.get(key) ?? 0) + 1;
+      index.set(key, nth);
+      script.duplicate = true;
+      script.key = `${script.key} #${nth}`;
+    }
+  }
+}
+
+function visit(
+  suite: Record<string, unknown> | undefined,
+  trail: string[],
+  found: Found[],
+  name: (file: string) => string,
+  nested = false,
+): void {
+  for (const spec of list(suite?.['specs'])) {
     const entry = object(spec);
     const file = entry?.['file'];
     const line = entry?.['line'];
@@ -207,9 +237,10 @@ export function collect(suite: unknown, found: Found[], name: (file: string) => 
       found.push({
         project,
         script: {
-          key: `${name(file)}:${line} ${title}`,
+          key: `${name(file)}:${line} ${[...trail, title].join(' > ')}`,
           label: `${name(file)}:${line}`,
           status: outcome,
+          duplicate: false,
           start: Number.isNaN(start) ? 0 : start,
           end: Number.isNaN(start) ? 0 : start + duration,
           error: typeof message === 'string' ? firstLine(message) : '',
@@ -217,8 +248,16 @@ export function collect(suite: unknown, found: Found[], name: (file: string) => 
       });
     }
   }
-  for (const inner of list(data?.['suites'])) {
-    collect(inner, found, name);
+  for (const inner of list(suite?.['suites'])) {
+    const child = object(inner);
+    const title = child?.['title'];
+    visit(
+      child,
+      nested && typeof title === 'string' ? [...trail, title] : trail,
+      found,
+      name,
+      true,
+    );
   }
 }
 

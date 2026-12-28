@@ -49,13 +49,13 @@ test('a refused picture that fails no script is still listed and fails the run',
   assert.equal(exitCode(result, clean), 1);
 });
 
-test('what the site refused by itself without the policy is not blamed on the policy', () => {
+test('what the site refused without the policy does not hide what the policy refuses', () => {
   const same = [script('a.spec.ts:3', 'passed', 100)];
   const result = judge(
     [run('chromium', same, [refused(300, '/', 'http://x.example/a.png', 'img-src', false)])],
     [run('chromium', same, [refused(300, '/', 'http://x.example/a.png')])],
   );
-  assert.deepEqual(result.refusals, []);
+  assert.equal(result.refusals.length, 1);
 });
 
 test('a script that fails without the policy is not proven, and not blamed on the policy', () => {
@@ -169,10 +169,52 @@ test('a flood of refusals that was cut is said, and is not proven', () => {
   assert.match(result.notProven.join(), /more different refusals than are kept in one process/);
 });
 
-test('what another policy than ours refuses is listed, also when it refused the same without ours', () => {
+test('a page that was not answered by the hook is not proven, with the page and the reason', () => {
   const same = [script('a.spec.ts:3', 'passed', 100)];
-  const other = refused(300, '/meta', 'http://x.example/a.png', 'img-src', false);
-  const result = judge([run('chromium', same, [other])], [run('chromium', same, [other])]);
-  assert.equal(result.otherPolicy.length, 1);
-  assert.deepEqual(result.refusals, []);
+  const events = [
+    {
+      t: 'unapplied' as const,
+      time: 3,
+      path: '/landed',
+      frame: 'main' as const,
+      reason: 'reached through a redirect',
+    },
+  ];
+  const result = judge([run('chromium', same)], [run('chromium', same, events)]);
+  assert.match(
+    result.notProven.join(),
+    /chromium: \/landed was reached through a redirect, so it carries no policy/,
+  );
+  assert.equal(exitCode(result, clean), 3);
+});
+
+test('something the hook could not see is not proven', () => {
+  const same = [script('a.spec.ts:3', 'passed', 100)];
+  const events = [{ t: 'unseen' as const, time: 3, what: 'a worker was started' }];
+  const result = judge([run('chromium', same)], [run('chromium', same, events)]);
+  assert.match(result.notProven.join(), /chromium: a worker was started/);
+});
+
+test('a page with a meta policy is not proven, because its refusals cannot be told apart', () => {
+  const same = [script('a.spec.ts:3', 'passed', 100)];
+  const result = judge(
+    [run('chromium', same)],
+    [run('chromium', same, [loaded(3, '/meta', { metaCsp: true })])],
+  );
+  assert.match(result.notProven.join(), /\/meta carries a policy in a meta element/);
+});
+
+test('two scripts with one name are not proven', () => {
+  const twin = { ...script('a.spec.ts:3', 'passed', 100), duplicate: true };
+  const result = judge([run('chromium', [twin])], [run('chromium', [twin])]);
+  assert.match(result.notProven.join(), /a\.spec\.ts:3 .* more than once/);
+  assert.equal(result.holdsFor.scripts, 0);
+});
+
+test('framed pages are named, for frame-ancestors', () => {
+  const same = [script('a.spec.ts:3', 'passed', 100)];
+  const frame = { ...loaded(3, '/in'), frame: 'frame' as const };
+  assert.deepEqual(judge([run('chromium', same)], [run('chromium', same, [frame])]).framed, [
+    '/in',
+  ]);
 });

@@ -1,5 +1,13 @@
 {
-  "entry": ["src/index.ts", "src/cli.ts", "test/**/*.test.ts"],
-  "project": ["src/**/*.ts", "test/**/*.ts"],
-  "ignoreDependencies": ["@biomejs/biome"]
+  "entry": [
+    "src/cli.ts",
+    "src/preload.ts",
+    "test/**/*.test.ts",
+    "test/fixtures/**/*.spec.ts",
+    "test/fixtures/*.config.ts",
+    "bench/start.ts"
+  ],
+  "project": ["src/**/*.ts", "test/**/*.ts", "bench/**/*.ts"],
+  "ignoreDependencies": ["@biomejs/biome"],
+  "ignoreExportsUsedInFile": true
 }

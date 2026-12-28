@@ -14,19 +14,17 @@
   "bin": {
     "cspprove": "dist/cli.js"
   },
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    }
-  },
   "files": [
     "dist"
   ],
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
     "knip": "^6.56.2",
     "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "csp_evaluator": "^1.1.8"
   }
 }

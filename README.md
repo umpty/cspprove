@@ -12,21 +12,134 @@ Not released yet.
 npm install --global --allow-remote=root https://github.com/umpty/cspprove/releases/latest/download/cspprove.tgz
 ```
 
-Run the same command again to update. As a library, with the version you want:
-
-```sh
-npm install https://github.com/umpty/cspprove/releases/download/v<version>/cspprove-<version>.tgz
-```
-
-The newest version is on the [release page](https://github.com/umpty/cspprove/releases/latest). From npm 12 on, the project that uses it needs `allow-remote=root` in its `.npmrc`.
+Run the same command again to update. It runs on Linux and macOS, and has not been tried on Windows. It needs Node 26, and the project of your scripts needs `@playwright/test` (tried with 1.66) and its browsers: `npx playwright install chromium firefox webkit`. cspprove runs the Playwright of your project, so the browsers are the ones your scripts already use.
 
 ## Usage
 
-```ts
-import { greet } from 'cspprove';
-
-greet('world');
+```sh
+cspprove run --site http://127.0.0.1:3000 --policy policy.txt --scripts e2e/
 ```
+
+`policy.txt` has the value of one `Content-Security-Policy` header. `--site` is the site your scripts visit, as one origin. Every script runs twice in each browser, without the policy and with it enforced on every page of the site:
+
+```
+site     http://127.0.0.1:3000 (local)
+policy   policy.txt, 11 sources
+
+chromium  without policy 7 of 7 pass   with policy 6 of 7 pass
+firefox   without policy 7 of 7 pass   with policy 6 of 7 pass
+webkit    without policy 7 of 7 pass   with policy 6 of 7 pass
+
+fails under the policy
+  checkout.spec.ts:3  chromium, firefox, webkit  script-src-elem refused http://localhost:3002/pay.js
+
+refused by the policy, also where the scripts pass
+  img-src http://localhost:3003/decor.png  on /silent  chromium, firefox, webkit  seen by silent.spec.ts:3
+
+pages the scripts visited: 7  (coverage.txt)
+the policy is weak
+  high  script-src  'unsafe-inline' allows the execution of unsafe in-page scripts and event handlers.
+  medium  script-src  Allow only resources downloaded over HTTPS.
+  medium  style-src  Allow only resources downloaded over HTTPS.
+  medium  img-src  Allow only resources downloaded over HTTPS.
+  medium  font-src  Allow only resources downloaded over HTTPS.
+
+not covered
+  pages that no script visits are not known: give --pages with the pages of the site
+  service workers are blocked, so none was tested
+  worker scripts and pages of other sites carry their own policy and were not changed
+
+does not hold: 1 script fail and 2 things refused
+report in cspprove-report
+```
+
+Everything the policy refuses is listed, also the picture that no script looks at. The last line says `holds for 7 scripts and 7 pages in chromium, firefox, webkit` only when nothing is refused, nothing failed and nothing is left unproven, and it says for how many. A script that fails without the policy, a script that is skipped, a browser that is not installed, a page of your list that no script visits: each is named under `not proven`, and the exit code is 3.
+
+### Taking out what is not needed
+
+```sh
+cspprove shrink --site http://127.0.0.1:3000 --policy policy.txt --scripts e2e/ --config shrink.config.ts --browsers chromium
+```
+
+```
+chromium  without policy 3 of 3 pass   with policy 3 of 3 pass
+
+shrink
+4 of 13 sources are never needed: script-src 'unsafe-inline', script-src http://localhost:3003, style-src http://localhost:3001, img-src http://localhost:3003
+needed: script-src 'self', script-src http://localhost:3001, script-src http://localhost:3002, style-src 'self', style-src 'unsafe-inline', img-src 'self', img-src data:, img-src http://localhost:3001, font-src http://localhost:3001
+tries: 25, and a source was only left out after 3 runs that passed in every browser
+smallest policy under which the scripts pass:
+default-src 'none'; script-src 'self' http://localhost:3001 http://localhost:3002; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://localhost:3001; font-src http://localhost:3001
+the policy has gaps
+  medium  script-src  Allow only resources downloaded over HTTPS.
+  medium  img-src  Allow only resources downloaded over HTTPS.
+  medium  font-src  Allow only resources downloaded over HTTPS.
+
+holds for 3 scripts and 3 pages in chromium
+```
+
+The scripts of that run were three of the seven in the example above, chosen by the config. The first policy had `'unsafe-inline'` for scripts: no script needs it, so it is gone, and the smallest policy is no longer called weak.
+
+It begins with the same run and goes on only when every script passes under the policy and nothing is refused: otherwise it prints that run and exits 1 or 3. Then it takes sources out of the policy in groups, runs the scripts under what is left, and splits a group that makes anything fail or refuse. A group is only left out when every run of it passes in every browser, and each run is repeated three times first (`--repeat`), because a page may need a source on one load in three. A source counts as needed when it was tried alone. A directive that loses its last source says `'none'`. The words `'none'`, `'strict-dynamic'` and `'report-sample'`, `sandbox`, `report-uri`, `report-to` and the trusted types directives are never taken out. A nonce or hash next to `'unsafe-inline'` stays until `'unsafe-inline'` is gone, because taking it out first would switch inline code on.
+
+The smallest policy goes to `policy.min.txt` in the report folder. "Never needed" is only said for what the scripts visit: a source that only a page without a script needs is taken out too, so give `--pages` and read `coverage.txt`.
+
+### Only the text
+
+```sh
+cspprove check --policy policy.txt
+```
+
+reads the policy with the evaluator of Google and the rules of this program, and says that it used no browser and visited no site. `--strict` makes a policy that is certainly weak exit 1.
+
+## What it does to your scripts
+
+- It runs `playwright test` of your project, in each browser alone, with one worker and no retries. A config (`--config`) keeps its `use`, timeouts, setup files and `testMatch`. Its projects and web server are not used: each browser is one project.
+- A hook is loaded into the process of the scripts and wraps `launch`, `newContext`, `newPage` and `launchPersistentContext`. In every context it answers each page of the site itself, takes out the policy of the site, adds yours as a header, and lists what the browser refuses. All other requests go the way they would have gone.
+- `bypassCSP` is switched off in every context, whatever the script or the config says, and the files that mention it are named. Service workers are blocked.
+- Chromium gets `--disable-features=LocalNetworkAccessChecks`: a page the hook answers has no network address, and Chromium would otherwise refuse its requests to a site on this machine.
+- The run with the policy begins in each browser with a canary page that has a policy of its own, and the browser must refuse its inline script. A browser that does not is not proven.
+- A script that answers a page of the site itself with `page.route`, or starts a browser with `connect` or `connectOverCDP`, is named: those pages carry no policy.
+- The policy of the site is taken out first, and the pages where there was one are named. A policy in a `<meta>` element stays, and is named.
+- The policy is tested as a header. `report-uri` and `report-to` are left out, so nothing goes to your collector.
+
+### The site
+
+One origin, without a path, a query or a user. The scripts may place orders, so a site that is not on this machine is refused: the address it resolves to is looked at, and only loopback is local. A test site is named with `--allow-host staging.example.com`. `--production` says that the site is neither, and is its own answer. Everything else a page loads goes where a browser would send it.
+
+### Options
+
+| Option | |
+|---|---|
+| `--site <origin>` | The site |
+| `--policy <file>` | The policy: the value of one header, at most 64 KiB, one policy |
+| `--scripts <path>` | A folder of Playwright scripts, or one script |
+| `--config <file>` | The Playwright config of the scripts |
+| `--browsers <list>` | `chromium,firefox,webkit`, one at a time. All three by default |
+| `--pages <file>` | Pages of the site, one a line, that scripts should visit |
+| `--out <folder>` | Where the report goes: `cspprove-report`. Folder and files are for the owner only |
+| `--repeat <n>` | Runs before a source is left out, for `shrink`: 3 |
+| `--timeout <seconds>` | Longest time of one run in one browser: 600 |
+| `--allow-host <name>` | A test site that is not on this machine |
+| `--production` | The site is not on this machine and not a test site |
+| `--strict` | Exit 1 when the policy is certainly weak |
+| `--json` | One JSON document on stdout |
+| `--quiet`, `--verbose` | Only what failed, was refused or is not proven, and the verdict. Or progress and every note |
+
+`cspprove --help` lists them with the exit codes.
+
+### Exit codes
+
+| Code | Means |
+|---|---|
+| 0 | Holds, for the scripts and pages that are named |
+| 1 | A script fails under the policy, or the policy refuses something, or `--strict` and a weak policy |
+| 2 | Wrong usage, a policy that is not one policy, a site that is refused |
+| 3 | Not proven, or it could not finish: a script that does not pass without the policy, a skipped script, a browser that did not run, a page of your list that no script visits, no page loaded, a run that took longer than `--timeout` |
+
+### Report
+
+The report folder holds `report.json`, `coverage.txt` and, after `shrink`, `policy.min.txt`. `--json` prints the same document as `report.json` on stdout. Its fields are `version`, `tool`, `toolVersion`, `command`, `outcome`, `exit`, `site`, `policy`, `engines`, `failures`, `refused`, `refusedByOtherPolicy`, `notProven`, `notCovered`, `pages`, `siteCspRemoved`, `metaPolicy`, `staticNonce`, `notes`, `holdsFor` and `shrink`. Fields are added and never renamed within a major version. Addresses in it lose their user, query and fragment, long mixed path segments become `:id`, and cookies and tokens in messages of the scripts are hidden. Messages of Playwright are only shown when a run could not finish, and are cut and cleaned first.
 
 ## Development
 

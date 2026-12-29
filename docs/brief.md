@@ -61,6 +61,29 @@ TypeScript on Node ([stack.md](https://github.com/umpty/handbook/blob/main/stack
 
 As the template: `npm install --global --allow-remote=root` from the release, and again for the next version. Nothing is stored between runs. A run keeps its files in a folder of the operating system for temporary files, and removes them at the end. The report goes to the folder named with `--out`, readable by the owner only.
 
+## How a document or script comes in without the policy
+
+Every way found, and what covers it in each browser. `answered` means the hook put the policy on the answer, `reported` means that the browser reports its refusals to the listener of cspprove, `not proven` means that the run says so. The test column names a test that fails when the cell stops being true: `test/table.test.ts` reads this table, requires each name to be a test, and requires every cell to be one of the three words.
+
+| Way in | Chromium | Firefox | WebKit | Test |
+|---|---|---|---|---|
+| top page of the site | answered | answered | answered | a policy that lets every script pass |
+| frame of the site | answered | answered | answered | a refusal on redirframe |
+| page after a redirect | answered | answered | answered | a refusal on form |
+| new tab, popup | answered | answered | answered | a link that opens a new tab works |
+| site page in object or embed | answered | not proven | answered | a refusal on obj |
+| frame that a script writes, page rewritten, events stopped | reported | reported | reported | a refusal on written |
+| frame of srcdoc, blob or data | reported | reported | reported | a frame with its own document is looked at |
+| script of a dedicated worker, same site | answered | answered | answered | a worker with a script of the site |
+| shared worker or worker from a blob | reported | reported | not proven | a shared worker from a blob |
+| script of the site that redirects | answered | answered | answered | a script of the site that redirects to another origin |
+| page the hook did not answer (route of the script, cleared routes) | not proven | not proven | not proven | a script that clears the routes is not proven |
+| browser started elsewhere (connect) | not proven | not proven | not proven | a script that answers a page of the site by itself |
+| redirect that repeats the request (307, 308) | not proven | not proven | not proven | a redirect that repeats the request is not proven |
+| page too large to take a meta policy out of | not proven | not proven | not proven | an empty answer is no page that is too large |
+| frame that may not be framed (`frame-ancestors`) | reported | reported | reported | a frame that may not be framed |
+| service workers | blocked | blocked | blocked | the browsers one after the other |
+
 ## Budgets
 
 | Budget | Target | Measured by |

@@ -198,6 +198,19 @@ export async function startSite(first = 0): Promise<Site> {
       case '/login':
         res.writeHead(303, { location: '/in' });
         return res.end();
+      case '/jsredir':
+        return html(page('jsredir', `<h1 id="t">jsredir</h1><script src="/r.js"></script>`));
+      case '/r.js':
+        res.writeHead(302, { location: `${origins.rare}/bad.js` });
+        return res.end();
+      case '/dj':
+        res.writeHead(302, { location: '/in', 'content-type': 'text/html; charset=utf-8' });
+        return res.end();
+      case '/ext':
+        res.writeHead(302, { location: `${origins.rare}/idp` });
+        return res.end();
+      case '/ok':
+        return html(page('ok', '<h1 id="t">ok</h1>'));
       case '/plain':
         return html(page('plain', '<h1 id="t">plain</h1>'));
       case '/redir':
@@ -261,6 +274,12 @@ export async function startSite(first = 0): Promise<Site> {
     createServer((req, res) => {
       const path = new URL(req.url ?? '/', 'http://x').pathname;
       const headers = { 'access-control-allow-origin': '*' };
+      if (path === '/idp') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        return res.end(
+          `<!doctype html><title>idp</title><a id="back" href="${origins.site}/ok">back</a>`,
+        );
+      }
       if (path.endsWith('.js')) {
         res.writeHead(200, { ...headers, 'content-type': 'text/javascript' });
         return res.end(`document.getElementById('t').dataset.${token}='1'`);

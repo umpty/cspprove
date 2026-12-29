@@ -121,6 +121,20 @@ async function drive() {
   const popup = route({ url: site + '/popup', popup: true, response: { ...answer, headers: { 'content-type': 'text/html' } } });
   const worker = route({ url: site + '/js/worker.js', type: 'script', dest: 'worker', response: { status: 200, headers: { 'content-type': 'text/javascript', 'content-security-policy': "default-src 'none'" }, body: 'self.x = 1' } });
   const plainScript = route({ url: site + '/js/app.js', type: 'script', dest: 'script', response: answer });
+  const scriptRedirect = route({ url: site + '/js/r.js', type: 'script', dest: 'none', response: { status: 302, headers: { location: 'http://other.example/bad.js' }, body: '' } });
+  const emptyRedirect = route({ url: site + '/login2', response: { status: 302, headers: { location: '/in', 'content-type': 'text/html' }, body: '' } });
+  const large = route({ url: site + '/big', response: { status: 200, headers: { 'content-type': 'text/html' }, body: 'x'.repeat(17 * 1024 * 1024) } });
+  const objectish = route({ url: site + '/in-object', type: 'other', dest: 'object' });
+  const abroad = { listeners: {}, routes: [], async goto() { return new Promise((resolve) => { this.releaseGoto = resolve; }); }, async waitForURL() { driven.waitedAbroad = true; }, async waitForLoadState() {}, on(name, listener) { this.listeners[name] = listener; }, async route() {}, async evaluate() { return 0; } };
+  context.listeners.page(abroad);
+  const leaving = route({ url: site + '/sso', page: abroad, response: { status: 302, headers: { location: 'http://idp.example/login' }, body: '' } });
+  for (const one of [scriptRedirect, emptyRedirect, large]) await serve(one);
+  pages.scriptRedirect = scriptRedirect;
+  pages.emptyRedirect = emptyRedirect;
+  const leave = abroad.goto();
+  await serve(leaving);
+  abroad.releaseGoto('response');
+  driven.leftAtOnce = await Promise.race([leave.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 3000))]);
   const gone = route({ url: site + '/gone', bodyFails: 'apiResponse.body: Response has been disposed', response: answer });
   const odd = route({ url: site + '/odd', bodyFails: 'something odd', response: answer });
   await serve(gone);
@@ -147,6 +161,7 @@ async function drive() {
   driven.calls = Object.fromEntries(Object.entries(pages).map(([name, one]) => [name, one.calls]));
   const answered = (one, status = 200) => ({ request: () => one.request(), url: () => one.request().url(), status: () => status });
   const respond = context.listeners.response;
+  respond(answered(objectish));
   for (const name of ['shop', 'frame', 'popup']) respond(answered(pages[name]));
   respond(answered(pages.redirect, 302));
   const landed = route({ url: site + '/landed', from: pages.redirect.request(), response: answer });

@@ -324,9 +324,16 @@ function install(options: Settings): void {
   async function answerWorker(route: Route, request: Request): Promise<void> {
     let response: Response;
     try {
-      response = await route.fetch({ maxRedirects: 20 });
+      response = await route.fetch({ maxRedirects: 0 });
     } catch {
       await route.abort();
+      return;
+    }
+    if (response.status() >= 300 && response.status() < 400) {
+      unseen(
+        `${pagePath(request.url())} is a script of the site that redirects: if a worker starts from it, it has no policy`,
+      );
+      await route.continue();
       return;
     }
     const headers: Record<string, string> = {};
@@ -439,7 +446,7 @@ function install(options: Settings): void {
       metaCsp = true;
       return '';
     });
-    if (isHtml && text === '') {
+    if (isHtml && text === '' && body.length > 0) {
       unseen(`${path} is too large to take a policy in a meta element out of`);
     }
     const nonces = [...text.slice(0, 262144).matchAll(/\snonce\s*=\s*["']?([^"'\s>]+)/giu)]
@@ -458,7 +465,10 @@ function install(options: Settings): void {
         Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'location'),
       );
       if (owner !== undefined) {
-        going(owner, new URL(where, request.url()).href);
+        const target = new URL(where, request.url());
+        if (target.origin === siteOrigin) {
+          going(owner, target.href);
+        }
       }
       await route.fulfill({
         status: 200,
@@ -516,7 +526,7 @@ function install(options: Settings): void {
   }
 
   /** Every page of the site that the browser got must be one that the hook answered. */
-  function applied(value: unknown): void {
+  async function applied(value: unknown): Promise<void> {
     if (policy === null || typeof value !== 'object' || value === null) {
       return;
     }
@@ -530,10 +540,19 @@ function install(options: Settings): void {
     }
     const url = String(call('url'));
     const status = Number(call('status'));
-    if (!request.isNavigationRequest() || new URL(url).origin !== siteOrigin) {
+    if (
+      new URL(url).origin !== siteOrigin ||
+      (status >= 300 && status < 400) ||
+      served.has(request)
+    ) {
       return;
     }
-    if ((status >= 300 && status < 400) || served.has(request)) {
+    if (!request.isNavigationRequest()) {
+      const headers: Record<string, string> = await request.allHeaders().catch(() => ({}));
+      const destination = headers['sec-fetch-dest'];
+      if (destination === 'object' || destination === 'embed') {
+        visitUnapplied(pagePath(url), 'frame', `in ${destination} and not answered by the hook`);
+      }
       return;
     }
     const reason = request.redirectedFrom()
@@ -627,11 +646,7 @@ function install(options: Settings): void {
     }
     context.on('page', look);
     context.on('response', (value) => {
-      try {
-        applied(value);
-      } catch {
-        return;
-      }
+      applied(value).catch(() => undefined);
     });
     const close = context.close.bind(context);
     context.close = async (closing?: unknown) => {

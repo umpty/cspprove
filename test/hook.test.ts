@@ -418,3 +418,29 @@ test('a page that went on while it was answered is no failure, anything else is 
   assert.match(went.out, /a page could not be answered by the hook \(something odd\)/);
   assert.doesNotMatch(went.out, /disposed/);
 });
+
+test('a script of the site that redirects is handed on to the browser, and said', async () => {
+  const went = await go('drive');
+  assert.deepEqual(at(went.driven, 'calls', 'scriptRedirect'), [['continue']]);
+  assert.match(went.out, /\/js\/r\.js is a script of the site that redirects/);
+});
+
+test('an empty answer is no page that is too large, a large one is said', async () => {
+  const went = await go('drive');
+  assert.doesNotMatch(went.out, /\/login2 is too large/);
+  assert.match(went.out, /\/big is too large to take a policy in a meta element out of/);
+});
+
+test('a script that goes to another origin to sign in is not held up', async () => {
+  const went = await go('drive');
+  assert.equal(at(went.driven, 'leftAtOnce'), true);
+  assert.equal(at(went.driven, 'waitedAbroad'), undefined);
+});
+
+test('a page of the site in object or embed that the hook did not answer is not proven', async () => {
+  const went = await go('drive');
+  assert.match(
+    went.out,
+    /\/in-object was in object and not answered by the hook, so it carries no policy/,
+  );
+});

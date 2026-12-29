@@ -394,3 +394,20 @@ test('a policy with sandbox in it is not proven, because what it blocks is not s
   assert.match(result.out, /sandbox is in the policy: what it blocks is not seen/);
   assert.doesNotMatch(result.out, /^holds for/m);
 });
+
+test('the script of a worker is answered with the policy, and a plain script is left alone', async () => {
+  const went = await go('drive');
+  const answer = at(went.driven, 'calls', 'worker', '0', '1');
+  assert.equal(at(went.driven, 'calls', 'worker', '0', '0'), 'fulfill');
+  assert.match(
+    String(at(answer, 'headers', 'content-security-policy')),
+    new RegExp(`^${policy}; report-uri`, 'u'),
+  );
+  assert.equal(at(went.driven, 'calls', 'plainScript', '0', '0'), 'fallback');
+  assert.match(
+    String(
+      at(went.driven, 'calls', 'chromiumWorker', '0', '1', 'headers', 'content-security-policy'),
+    ),
+    new RegExp(`^${policy}; report-uri`, 'u'),
+  );
+});

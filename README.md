@@ -47,7 +47,7 @@ the policy is weak
 not covered
   pages that no script visits are not known: give --pages with the pages of the site
   service workers are blocked, so none was tested
-  worker scripts and pages of other sites carry their own policy and were not changed
+  workers and pages of other sites carry their own policy and were not changed
 
 does not hold: 1 script fail and 2 things refused
 report in cspprove-report

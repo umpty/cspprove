@@ -620,3 +620,12 @@ test(
     assert.match(result.stdout, /without policy 1 of 1 pass {3}with policy 1 of 1 pass/);
   },
 );
+
+test('a worker with a script of the site is under the policy too', slow, async () => {
+  const result = await run(named('workerurl'), own);
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.doesNotMatch(result.stdout, /^holds for/m);
+  if (every.includes('chromium')) {
+    assert.match(result.stdout, /wscript\.json/);
+  }
+});

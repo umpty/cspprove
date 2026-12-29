@@ -172,6 +172,16 @@ export async function startSite(first = 0): Promise<Site> {
         return html(
           page('embed2', `<h1 id="t">embed2</h1><iframe title="f" src="/plain"></iframe>`),
         );
+      case '/workerurl':
+        return html(
+          page('workerurl', `<h1 id="t">workerurl</h1><script src="/js/startworker.js"></script>`),
+        );
+      case '/js/startworker.js':
+        res.writeHead(200, { 'content-type': 'text/javascript' });
+        return res.end(`new Worker('/js/wscript.js');`);
+      case '/js/wscript.js':
+        res.writeHead(200, { 'content-type': 'text/javascript' });
+        return res.end(`fetch('${origins.rare}/wscript.json').catch(() => 0);`);
       case '/js/written.js':
       case '/js/rewrite.js':
       case '/js/stops.js':

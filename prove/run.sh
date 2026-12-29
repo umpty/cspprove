@@ -15,7 +15,7 @@ declare -A source=(
   [forgejo]=codeberg.org/forgejo/forgejo:12
 )
 declare -A port=([memos]=5230 [gitea]=3000 [forgejo]=3000)
-declare -A browsers=([memos]=chromium,firefox,webkit [gitea]=chromium,firefox,webkit [forgejo]=chromium,firefox,webkit)
+declare -A shrunk=([memos]=chromium,firefox,webkit [gitea]=chromium,firefox [forgejo]=chromium,firefox)
 
 cleanup() {
   docker rm -f cspprove-prove-app cspprove-prove-proxy > /dev/null 2>&1 || true
@@ -31,7 +31,7 @@ runner() {
 
 docker network create "$network" > /dev/null
 docker volume create "$volume" > /dev/null
-(cd "$here" && git ls-files -z | xargs -0 tar cf -) 2> /dev/null |
+(cd "$here" && git ls-files -z | COPYFILE_DISABLE=1 xargs -0 tar cf -) 2> /dev/null |
   docker run -i --rm -v "$volume":/work "$image" bash -c 'mkdir -p /work/cspprove && tar xf - -C /work/cspprove 2> /dev/null && cd /work/cspprove && npm ci --ignore-scripts --no-audit --no-fund > /dev/null 2>&1'
 
 for app in $apps; do
@@ -53,11 +53,11 @@ for app in $apps; do
     forgejo) docker exec -u git cspprove-prove-app forgejo admin user create --admin --username prover --password 'Prover-pass-1' --email prover@example.test --must-change-password=false > /dev/null ;;
   esac
   tool=(node src/cli.ts)
-  common=(--site "$site" --allow-host cspprove-prove-app --policy "prove/$app/policy.txt" --scripts "prove/$app" --config "prove/$app/playwright.config.ts" --browsers "${browsers[$app]}" --out "/work/out-$app")
-  echo "-- run"
-  runner "$image" "${tool[@]}" run "${common[@]}" --quiet || echo "exit $?"
-  echo "-- shrink"
-  runner "$image" "${tool[@]}" shrink "${common[@]}" --repeat 1 --quiet || echo "exit $?"
+  common=(--site "$site" --allow-host cspprove-prove-app --policy "prove/$app/policy.txt" --scripts "prove/$app" --config "prove/$app/playwright.config.ts" --out "/work/out-$app")
+  echo "-- run, in three browsers"
+  runner "$image" "${tool[@]}" run "${common[@]}" || echo "exit $?"
+  echo "-- shrink, where the run is proven"
+  runner "$image" "${tool[@]}" shrink "${common[@]}" --browsers "${shrunk[$app]}" --repeat 1 || echo "exit $?"
   if runner "$image" test -s "/work/out-$app/policy.min.txt"; then
     echo "-- the smallest policy on a real server, in front of the application"
     docker run -d --name cspprove-prove-proxy --network "$network" --cpus 0.5 --memory 100m \

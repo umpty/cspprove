@@ -86,7 +86,7 @@ function unseen(report: Report): string[] {
 function limits(report: Report): string[] {
   const lines = [
     'service workers are blocked, so none was tested',
-    'worker scripts and pages of other sites carry their own policy and were not changed',
+    'workers and pages of other sites carry their own policy and were not changed',
   ];
   if (!report.coverage.listed) {
     lines.unshift(

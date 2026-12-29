@@ -1,28 +1,33 @@
 import { expect, type Page, test } from '@playwright/test';
 
 async function signIn(page: Page): Promise<void> {
-  await page.goto('/');
-  await page.waitForURL(/\/auth/);
-  if (page.url().includes('/signup')) {
-    await page.fill('#signup-username', 'prover');
+  await page.goto('/auth');
+  const signup = page.locator('#signup-username');
+  const signin = page.locator('#signin-username');
+  await expect(signup.or(signin)).toBeVisible();
+  if (await signup.isVisible()) {
+    await signup.fill('prover');
     await page.fill('#signup-password', 'Prover-pass-1');
   } else {
-    await page.fill('#signin-username', 'prover');
+    await signin.fill('prover');
     await page.fill('#signin-password', 'Prover-pass-1');
   }
   await page.click('button[type=submit]');
-  await expect(page.getByRole('button', { name: 'New memo' })).toBeVisible();
+  await page.waitForURL((address) => !address.pathname.startsWith('/auth'));
 }
 
-test('sign in and see the home page', async ({ page }) => {
+test('sign in, and stay signed in after a reload', async ({ page }) => {
   await signIn(page);
-  await expect(page.getByRole('link', { name: 'Timeline' })).toBeVisible();
+  await page.reload();
+  await expect(page).not.toHaveURL(/\/auth/);
+  await expect(page.locator('button').first()).toBeVisible();
 });
 
-test('the timeline and the attachments', async ({ page }) => {
+test('the explore page and the attachments', async ({ page }) => {
   await signIn(page);
-  await page.getByRole('link', { name: 'Timeline' }).click();
-  await expect(page).toHaveURL(/timeline/);
-  await page.getByRole('link', { name: 'Attachments' }).click();
-  await expect(page).toHaveURL(/attachment/);
+  await page.goto('/explore');
+  await expect(page).not.toHaveURL(/\/auth/);
+  await page.goto('/attachments');
+  await expect(page).not.toHaveURL(/\/auth/);
+  await expect(page.locator('button').first()).toBeVisible();
 });

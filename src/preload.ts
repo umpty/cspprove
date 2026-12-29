@@ -18,6 +18,7 @@ interface Frame {
 }
 interface Request {
   url(): string;
+  allHeaders(): Promise<Record<string, string>>;
   redirectedFrom(): unknown;
   resourceType(): string;
   isNavigationRequest(): boolean;
@@ -300,6 +301,55 @@ function install(options: Settings): void {
     }
   }
 
+  /**
+   * The script of a worker takes the policy of the answer that carries it. Firefox and WebKit say which
+   * request is for a worker. Chromium does not, so there every script of the site gets the policy: on a
+   * script that is not for a worker it does nothing.
+   */
+  async function forWorker(request: Request): Promise<boolean> {
+    const type = request.resourceType();
+    if (type !== 'script' && type !== 'other' && type !== 'xhr') {
+      return false;
+    }
+    try {
+      const destination = (await request.allHeaders())['sec-fetch-dest'];
+      return destination === undefined
+        ? type === 'script'
+        : destination === 'worker' || destination === 'sharedworker';
+    } catch {
+      return false;
+    }
+  }
+
+  async function answerWorker(route: Route, request: Request): Promise<void> {
+    let response: Response;
+    try {
+      response = await route.fetch({ maxRedirects: 20 });
+    } catch {
+      await route.abort();
+      return;
+    }
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(response.headers())) {
+      const lower = name.toLowerCase();
+      if (
+        !lower.startsWith('content-security-policy') &&
+        !['content-encoding', 'content-length', 'transfer-encoding'].includes(lower)
+      ) {
+        headers[name] = value;
+      }
+    }
+    if (policy !== null) {
+      headers['content-security-policy'] = policy;
+    }
+    served.add(request);
+    await route.fulfill({
+      status: response.status(),
+      headers,
+      body: await response.body(),
+    });
+  }
+
   async function serve(route: Route): Promise<void> {
     answering.add(route);
     const request = route.request();
@@ -317,6 +367,10 @@ function install(options: Settings): void {
         },
         body: `<!doctype html><title>canary</title><script>document.title='ran'</script><img src="http://127.0.0.1:9/x.png">`,
       });
+      return;
+    }
+    if (await forWorker(request)) {
+      await answerWorker(route, request);
       return;
     }
     if (request.resourceType() !== 'document' && !request.isNavigationRequest()) {

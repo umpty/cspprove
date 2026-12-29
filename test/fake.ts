@@ -54,6 +54,7 @@ function route(options) {
   const calls = [];
   const request = {
     url: () => options.url,
+    allHeaders: async () => (options.dest === 'none' ? {} : { 'sec-fetch-dest': options.dest ?? 'document' }),
     method: () => options.method ?? 'GET',
     resourceType: () => options.type ?? 'document',
     isNavigationRequest: () => (options.type ?? 'document') === 'document',
@@ -118,7 +119,14 @@ async function drive() {
   const permanent = route({ url: site + '/redir3', response: { status: 307, headers: { location: '/landed' }, body: '' } });
   const posted = route({ url: site + '/login', method: 'POST', response: { status: 303, headers: { location: '/in' }, body: '' } });
   const popup = route({ url: site + '/popup', popup: true, response: { ...answer, headers: { 'content-type': 'text/html' } } });
-  for (const one of [redirect, webkitRedirect, posted, popup, permanent]) await serve(one);
+  const worker = route({ url: site + '/js/worker.js', type: 'script', dest: 'worker', response: { status: 200, headers: { 'content-type': 'text/javascript', 'content-security-policy': "default-src 'none'" }, body: 'self.x = 1' } });
+  const plainScript = route({ url: site + '/js/app.js', type: 'script', dest: 'script', response: answer });
+  for (const one of [redirect, webkitRedirect, posted, popup, permanent, worker, plainScript]) await serve(one);
+  const chromiumWorker = route({ url: site + '/js/w2.js', type: 'script', dest: 'none', response: { status: 200, headers: { 'content-type': 'text/javascript' }, body: 'self.y = 1' } });
+  await serve(chromiumWorker);
+  pages.chromiumWorker = chromiumWorker;
+  pages.worker = worker;
+  pages.plainScript = plainScript;
   const going = watched.goto();
   await serve(hop);
   watched.releaseGoto('response');

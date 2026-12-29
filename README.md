@@ -12,7 +12,7 @@ Not released yet.
 npm install --global --allow-remote=root https://github.com/umpty/cspprove/releases/latest/download/cspprove.tgz
 ```
 
-Run the same command again to update. It runs on Linux and macOS, and has not been tried on Windows. It needs Node 26, and the project of your scripts needs `@playwright/test` (tried with 1.66) and its browsers: `npx playwright install chromium firefox webkit`. cspprove runs the Playwright of your project, so the browsers are the ones your scripts already use.
+Run the same command again to update. It runs on Linux and macOS. It needs Node 26, and the project of your scripts needs `@playwright/test` 1.66 and its browsers: `npx playwright install chromium firefox webkit`. cspprove runs the Playwright of your project, so the browsers are the ones your scripts already use.
 
 ## Usage
 
@@ -153,19 +153,6 @@ One origin, without a path, a query or a user. The scripts may place orders, so 
 ### Report
 
 The report folder holds `report.json`, `coverage.txt` and, after `shrink`, `policy.min.txt`. `--json` prints the same document as `report.json` on stdout. Its fields are `version`, `tool`, `toolVersion`, `command`, `outcome`, `exit`, `site`, `policy`, `engines`, `failures`, `refused`, `cannotProve`, `notProven`, `notCovered`, `pages`, `siteCspRemoved`, `metaPolicy`, `staticNonce`, `notes`, `holdsFor` and `shrink`. Fields are added and never renamed within a major version. Addresses in it lose their user, query and fragment, long mixed path segments become `:id`, and cookies and tokens in messages of the scripts are hidden. Messages of Playwright are only shown when a run could not finish, and are cut and cleaned first.
-
-## Proven on real applications
-
-`make prove` runs it against memos, gitea, forgejo and linkding in containers, with a script that signs in and visits a few pages. The numbers below are from that run, with a policy of 14 to 17 sources written by hand for each.
-
-| Application | Run | `shrink` | The smallest policy, as a header in front of the application |
-|---|---|---|---|
-| memos | holds, in Chromium, Firefox and WebKit | 12 of 17 sources never needed | no browser reports a refusal |
-| gitea (a policy in a meta element, a new nonce at each load) | holds in Chromium and Firefox, not proven in WebKit: the page starts a shared worker | 8 of 17 | no browser reports a refusal |
-| forgejo | the same as gitea | 7 of 17 | no browser reports a refusal |
-| linkding (Django, a redirect with an empty answer) | holds, in Chromium, Firefox and WebKit | 7 of 15, with `'unsafe-inline'` kept for scripts | no browser reports a refusal |
-
-The last column is a run of the same scripts without cspprove, through a small proxy that sets the policy and collects what the browsers report. A refusal there would mean that the proof was wrong. Without the browsers that `shrink` used it was not empty: gitea reports `manifest-src` in WebKit, where nothing was proven.
 
 ## Development
 

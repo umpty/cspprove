@@ -136,6 +136,68 @@ export async function startSite(first = 0): Promise<Site> {
         const extra = sometimes % 3 === 0 ? `<script src="${origins.rare}/rare.js"></script>` : '';
         return html(page('sometimes', `<h1 id="t">sometimes</h1>${extra}`));
       }
+      case '/form':
+        return html(
+          page(
+            'form',
+            `<h1 id="t">form</h1><form method="post" action="/login"><button id="go">go</button></form>`,
+          ),
+        );
+      case '/in':
+        return html(page('in', `<h1 id="t">in</h1><img src="${origins.rare}/in.png" alt="">`));
+      case '/redirframe':
+        return html(
+          page('redirframe', `<h1 id="t">redirframe</h1><iframe title="f" src="/redir"></iframe>`),
+        );
+      case '/written':
+        return html(
+          page('written', `<h1 id="t">written</h1><script src="/js/written.js"></script>`),
+        );
+      case '/rewrite':
+        return html(
+          page('rewrite', `<h1 id="t">rewrite</h1><script src="/js/rewrite.js"></script>`),
+        );
+      case '/stops':
+        return html(page('stops', `<h1 id="t">stops</h1><script src="/js/stops.js"></script>`));
+      case '/shared':
+        return html(page('shared', `<h1 id="t">shared</h1><script src="/js/shared.js"></script>`));
+      case '/obj':
+        return html(
+          page(
+            'obj',
+            `<h1 id="t">obj</h1><object data="/landed" type="text/html" width="200" height="100"></object><embed src="/landed" type="text/html" width="200" height="100">`,
+          ),
+        );
+      case '/embed2':
+        return html(
+          page('embed2', `<h1 id="t">embed2</h1><iframe title="f" src="/plain"></iframe>`),
+        );
+      case '/workerurl':
+        return html(
+          page('workerurl', `<h1 id="t">workerurl</h1><script src="/js/startworker.js"></script>`),
+        );
+      case '/js/startworker.js':
+        res.writeHead(200, { 'content-type': 'text/javascript' });
+        return res.end(`new Worker('/js/wscript.js');`);
+      case '/js/wscript.js':
+        res.writeHead(200, { 'content-type': 'text/javascript' });
+        return res.end(`fetch('${origins.rare}/wscript.json').catch(() => 0);`);
+      case '/js/written.js':
+      case '/js/rewrite.js':
+      case '/js/stops.js':
+      case '/js/shared.js': {
+        const code: Record<string, string> = {
+          '/js/written.js': `const f = document.createElement('iframe'); document.body.append(f); const d = f.contentDocument; d.open(); d.write('<img src="${origins.rare}/written.png">'); d.close();`,
+          '/js/rewrite.js': `addEventListener('load', () => { document.open(); document.write('<h1 id="t">rewrite</h1><img src="${origins.rare}/rewrite.png">'); document.close(); });`,
+          '/js/stops.js': `addEventListener('securitypolicyviolation', (e) => e.stopImmediatePropagation(), true); new Image().src = '${origins.rare}/stops.png';`,
+          '/js/shared.js': `new SharedWorker(URL.createObjectURL(new Blob(['fetch("${origins.rare}/shared.json").catch(() => 0)'], { type: 'text/javascript' })));`,
+        };
+        res.writeHead(200, { 'content-type': 'text/javascript' });
+        return res.end(code[url.pathname] ?? '');
+      }
+      case '/login':
+        res.writeHead(303, { location: '/in' });
+        return res.end();
       case '/plain':
         return html(page('plain', '<h1 id="t">plain</h1>'));
       case '/redir':

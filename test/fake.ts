@@ -54,13 +54,14 @@ function route(options) {
   const calls = [];
   const request = {
     url: () => options.url,
+    allHeaders: async () => (options.dest === 'none' ? {} : { 'sec-fetch-dest': options.dest ?? 'document' }),
     method: () => options.method ?? 'GET',
     resourceType: () => options.type ?? 'document',
     isNavigationRequest: () => (options.type ?? 'document') === 'document',
     redirectedFrom: () => options.from ?? null,
     frame: () => {
       if (options.popup) throw new Error('Frame for this navigation request is not available');
-      return { parentFrame: () => (options.frame ? {} : null) };
+      return { parentFrame: () => (options.frame ? {} : null), page: () => options.page ?? null };
     },
   };
   return {
@@ -69,7 +70,7 @@ function route(options) {
     async fetch() {
       if (options.fail) throw new Error('refused to connect');
       const response = options.response;
-      return { status: () => response.status, headers: () => response.headers, body: async () => Buffer.from(response.body) };
+      return { status: () => response.status, headers: () => response.headers, body: async () => { if (options.bodyFails) throw new Error(options.bodyFails); return Buffer.from(response.body); } };
     },
     async fulfill(given) { if (options.noRedirect && given.status >= 300 && given.status < 400) throw new Error('Cannot fulfill with redirect status'); calls.push(['fulfill', given]); },
     async continue() { calls.push(['continue']); },
@@ -112,9 +113,33 @@ async function drive() {
   for (const one of Object.values(pages)) await serve(one);
   const redirect = route({ url: site + '/redir', response: { status: 302, headers: { location: '/landed' }, body: '' } });
   const webkitRedirect = route({ url: site + '/redir2', noRedirect: true, response: { status: 302, headers: { location: '/landed' }, body: '' } });
+  const watched = { listeners: {}, routes: [], waited: [], goto() { return new Promise((resolve) => { this.releaseGoto = resolve; }); }, async waitForURL(match) { this.waited.push(match(new URL(site + '/landed')) ? 'landed' : 'other'); }, async waitForLoadState() {}, on(name, listener) { this.listeners[name] = listener; }, async route() {}, async evaluate() { return 0; } };
+  context.listeners.page(watched);
+  const hop = route({ url: site + '/redir', page: watched, response: { status: 302, headers: { location: '/landed' }, body: '' } });
+  const permanent = route({ url: site + '/redir3', response: { status: 307, headers: { location: '/landed' }, body: '' } });
   const posted = route({ url: site + '/login', method: 'POST', response: { status: 303, headers: { location: '/in' }, body: '' } });
   const popup = route({ url: site + '/popup', popup: true, response: { ...answer, headers: { 'content-type': 'text/html' } } });
-  for (const one of [redirect, webkitRedirect, posted, popup]) await serve(one);
+  const worker = route({ url: site + '/js/worker.js', type: 'script', dest: 'worker', response: { status: 200, headers: { 'content-type': 'text/javascript', 'content-security-policy': "default-src 'none'" }, body: 'self.x = 1' } });
+  const plainScript = route({ url: site + '/js/app.js', type: 'script', dest: 'script', response: answer });
+  const gone = route({ url: site + '/gone', bodyFails: 'apiResponse.body: Response has been disposed', response: answer });
+  const odd = route({ url: site + '/odd', bodyFails: 'something odd', response: answer });
+  await serve(gone);
+  await serve(odd);
+  pages.gone = gone;
+  pages.odd = odd;
+  for (const one of [redirect, webkitRedirect, posted, popup, permanent, worker, plainScript]) await serve(one);
+  const chromiumWorker = route({ url: site + '/js/w2.js', type: 'script', dest: 'none', response: { status: 200, headers: { 'content-type': 'text/javascript' }, body: 'self.y = 1' } });
+  await serve(chromiumWorker);
+  pages.chromiumWorker = chromiumWorker;
+  pages.worker = worker;
+  pages.plainScript = plainScript;
+  const going = watched.goto();
+  await serve(hop);
+  watched.releaseGoto('response');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  await serve(route({ url: site + '/landed', page: watched, response: answer }));
+  await going;
+  driven.waited = watched.waited;
   pages.redirect = redirect;
   pages.webkitRedirect = webkitRedirect;
   pages.posted = posted;
@@ -148,6 +173,12 @@ async function drive() {
     for (let index = 0; index < 2100; index += 1) send({ document: site + '/flood', blocked: 'http://x.example/' + index, directive: 'img-src', disposition: 'enforce', policy });
     for (let index = 0; index < 20100; index += 1) await serve(route({ url: site + '/p' + (index % 3), response: { status: 200, headers: {}, body: '' } }));
   }
+  const uri = /report-uri (\\S+)/.exec(settings.policy ?? '')?.[1];
+  if (uri !== undefined && mode !== 'noreports') {
+    const post = (body) => fetch(uri, { method: 'POST', headers: { 'content-type': 'application/csp-report' }, body: JSON.stringify({ 'csp-report': body }) });
+    if (canary) await post({ 'document-uri': site + '/__cspprove/canary', 'blocked-uri': 'inline', 'effective-directive': 'script-src-elem', disposition: 'enforce' });
+    await post({ 'document-uri': site + '/written?x=1', 'blocked-uri': 'http://x.example/hidden.png?token=SECRETR', 'violated-directive': "img-src 'self'", disposition: 'enforce' });
+  }
   const second = await browser.newPage({ bypassCSP: false });
   const mock = route({ url: site + '/api.json', type: 'fetch' });
   const own = route({ url: site + '/mine' });
@@ -163,8 +194,17 @@ async function drive() {
   await playwright.webkit.connectOverCDP('http://x');
   const fresh = { listeners: {}, routes: [], on(name, listener) { this.listeners[name] = listener; }, async route() {}, async evaluate() { return 0; } };
   context.listeners.page(fresh);
-  fresh.listeners.worker({ url: () => 'blob:http://x/uuid' });
-  fresh.listeners.framenavigated({ url: () => 'about:srcdoc' });
+  if (fresh.listeners.worker) fresh.listeners.worker({ url: () => 'blob:http://x/uuid' });
+  if (mode === 'noweb') {
+    driven.skipped = true;
+  } else {
+  const engineTwo = await playwright.webkit.launch();
+  const other = await engineTwo.newContext();
+  const lookerWebkit = { listeners: {}, routes: [], on(name, listener) { this.listeners[name] = listener; }, async route() {}, async evaluate() { return 0; } };
+  other.listeners.page(lookerWebkit);
+  lookerWebkit.listeners.worker({});
+  await other.bindings.__cspproveSeen({}, 'a SharedWorker was started');
+  }
   const pending = { evaluated: 0, async evaluate() { this.evaluated += 1; return 0; } };
   context.list.push(pending);
   await context.close();
@@ -173,7 +213,15 @@ async function drive() {
   fs.writeFileSync(process.env.DRIVEN, JSON.stringify(driven));
 }
 
+async function heard() {
+  const uri = /report-uri (\\S+)/.exec(settings.policy ?? '')?.[1];
+  if (uri !== undefined && canary) {
+    await fetch(uri, { method: 'POST', headers: { 'content-type': 'application/csp-report' }, body: JSON.stringify({ 'csp-report': { 'document-uri': site + '/__cspprove/canary', 'blocked-uri': 'inline', 'effective-directive': 'script-src-elem', disposition: 'enforce' } }) });
+  }
+}
+
 async function shrinkable() {
+  await heard();
   const line = (event) => fs.appendFileSync(settings.events, JSON.stringify({ time: Date.now(), ...event }) + '\\n');
   line({ t: 'context', engine: 'chromium', overrides: [] });
   line({ t: 'page', path: '/', frame: 'main', status: 200, siteCsp: false, metaCsp: false, nonces: [] });
@@ -185,6 +233,7 @@ async function shrinkable() {
 }
 
 async function quiet() {
+  await heard();
   const line = (event) => fs.appendFileSync(settings.events, JSON.stringify({ time: Date.now(), ...event }) + '\\n');
   line({ t: 'context', engine: 'chromium', overrides: [] });
   line({ t: 'page', path: '/', frame: 'main', status: 200, siteCsp: false, metaCsp: false, nonces: [] });
@@ -197,7 +246,7 @@ async function quiet() {
 (async () => {
   if (mode === 'silentfail' || mode === 'skipped') await quiet();
   if (mode === 'shrinkable') await shrinkable();
-  if (mode === 'drive' || mode === 'flood') await drive();
+  if (mode === 'drive' || mode === 'flood' || mode === 'noreports' || mode === 'noweb') await drive();
   if (mode === 'sleep') await new Promise((resolve) => setTimeout(resolve, 60000));
   if (mode === 'big-events') fs.truncateSync(settings.events, 40 * 1024 * 1024);
   if (mode === 'not-installed') {

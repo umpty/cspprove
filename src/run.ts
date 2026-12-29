@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { EngineError, type EngineRun, locate, runEngine } from './engine.ts';
 import { checkSite, SiteError } from './guard.ts';
 import { assess } from './lint.ts';
+import { Listener } from './listener.ts';
 import { help, type Options, parse, readSmallFile, UsageError, usageLines } from './options.ts';
 import {
   forTest,
@@ -169,6 +170,9 @@ async function prove(options: Options, world: World): Promise<number> {
     }
   };
   const test = forTest(policy);
+  const listener = new Listener();
+  await listener.start();
+  world.cleanup.add(() => listener.stop());
   const common = {
     site: site.origin,
     scripts,
@@ -176,6 +180,7 @@ async function prove(options: Options, world: World): Promise<number> {
     directory,
     seconds: options.seconds,
     stopAtRefusal: false,
+    listener,
   };
   const without: EngineRun[] = [];
   const enforced: EngineRun[] = [];
@@ -199,14 +204,6 @@ async function prove(options: Options, world: World): Promise<number> {
   let shrunk: Report['shrink'];
   if (policy.directives.some(({ name }) => name === 'sandbox')) {
     judgement.notProven.push('sandbox is in the policy: what it blocks is not seen');
-  }
-  if (
-    policy.directives.some(({ name }) => name === 'frame-ancestors') &&
-    judgement.framed.length > 0
-  ) {
-    judgement.notProven.push(
-      `frame-ancestors is in the policy and ${judgement.framed.join(', ')} was framed: what it blocks is not seen`,
-    );
   }
   const nonce = mismatch(policy, [...without, ...enforced]);
   let exit = exitCode(judgement, coverage, nonce !== undefined);

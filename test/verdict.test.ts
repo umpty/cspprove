@@ -195,13 +195,17 @@ test('something the hook could not see is not proven', () => {
   assert.match(result.notProven.join(), /chromium: a worker was started/);
 });
 
-test('a page with a meta policy is not proven, because its refusals cannot be told apart', () => {
+test('reports that did not arrive are not proven', () => {
   const same = [script('a.spec.ts:3', 'passed', 100)];
   const result = judge(
     [run('chromium', same)],
-    [run('chromium', same, [loaded(3, '/meta', { metaCsp: true })])],
+    [run('chromium', same, [], { reportsHeard: false })],
   );
-  assert.match(result.notProven.join(), /\/meta carries a policy in a meta element/);
+  assert.match(result.notProven.join(), /chromium: the reports that the browser sends/);
+  assert.deepEqual(
+    judge([run('chromium', same)], [run('chromium', same, [], { reportsHeard: true })]).notProven,
+    [],
+  );
 });
 
 test('two scripts with one name are not proven', () => {
@@ -209,12 +213,4 @@ test('two scripts with one name are not proven', () => {
   const result = judge([run('chromium', [twin])], [run('chromium', [twin])]);
   assert.match(result.notProven.join(), /a\.spec\.ts:3 .* more than once/);
   assert.equal(result.holdsFor.scripts, 0);
-});
-
-test('framed pages are named, for frame-ancestors', () => {
-  const same = [script('a.spec.ts:3', 'passed', 100)];
-  const frame = { ...loaded(3, '/in'), frame: 'frame' as const };
-  assert.deepEqual(judge([run('chromium', same)], [run('chromium', same, [frame])]).framed, [
-    '/in',
-  ]);
 });

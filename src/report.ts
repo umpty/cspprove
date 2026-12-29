@@ -86,7 +86,7 @@ function unseen(report: Report): string[] {
 function limits(report: Report): string[] {
   const lines = [
     'service workers are blocked, so none was tested',
-    'worker scripts and pages of other sites carry their own policy and were not changed',
+    'workers and pages of other sites carry their own policy and were not changed',
   ];
   if (!report.coverage.listed) {
     lines.unshift(
@@ -116,7 +116,9 @@ export function text(report: Report, brief = false): string {
     );
   }
   if (judgement.metaCsp.length > 0) {
-    loud(`a meta element carries a policy as well, and it stays: ${names(judgement.metaCsp)}`);
+    loud(
+      `a policy in a meta element was taken out first on ${some(judgement.metaCsp.length, 'page')}: ${names(judgement.metaCsp)}`,
+    );
   }
   loud('');
   const width = Math.max(...judgement.counts.map(({ engine }) => engine.length), 0);

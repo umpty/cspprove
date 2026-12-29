@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { canaryPath, type Event, readEvent } from './events.ts';
+import type { Listener, Told } from './listener.ts';
 import { firstLine, plain } from './redact.ts';
 
 export type Status = 'passed' | 'failed' | 'skipped' | 'timedOut' | 'interrupted';
@@ -36,6 +37,8 @@ export interface EngineRun {
   canary: 'passed' | 'failed' | 'none';
   /** The run was stopped at the first refusal, because the answer was known. */
   refusedEarly: boolean;
+  /** The browser sent its report of the canary: false when it did not, nothing when there was no canary. */
+  reportsHeard: boolean | undefined;
 }
 
 export interface Plan {
@@ -47,6 +50,8 @@ export interface Plan {
   canary: boolean;
   directory: string;
   seconds: number;
+  /** Where browsers send their reports of refusals, when it is known. */
+  listener: Listener | undefined;
   /** Stop at the first thing the policy refuses. For runs that only ask whether anything is refused. */
   stopAtRefusal: boolean;
 }
@@ -300,6 +305,27 @@ function tail(chunks: string[]): string {
     .join(' | ');
 }
 
+/** What the browsers reported that the pages did not tell, as events like the others. */
+function unheard(own: Event[], told: Told[]): Event[] {
+  return told
+    .filter(
+      (one) =>
+        !own.some(
+          (event) =>
+            event.t === 'violation' && event.path === one.path && event.blocked === one.blocked,
+        ),
+    )
+    .map((one) => ({
+      t: 'violation' as const,
+      time: one.time,
+      path: one.path,
+      blocked: one.blocked,
+      directive: one.directive,
+      disposition: one.disposition,
+      ours: true,
+    }));
+}
+
 /** Reads what the hook wrote since the last look, and says whether the policy refused something in it. */
 function refusalSince(path: string, progress: { offset: number; carry: string }): boolean {
   let file: number;
@@ -337,6 +363,8 @@ export async function runEngine(plan: Plan): Promise<EngineRun> {
   writeFileSync(join(canaryDirectory, 'canary.spec.mjs'), canarySpec);
   mkdirSync(join(canaryDirectory, 'node_modules'));
   symlinkSync(dirname(dirname(cli)), join(canaryDirectory, 'node_modules', '@playwright'), 'dir');
+  const id = `${plan.engine}-${process.hrtime.bigint()}`;
+  const reportUri = plan.listener?.open(id);
   const events = join(work, 'events.jsonl');
   const report = join(work, 'report.json');
   const hook = join(work, 'hook.json');
@@ -346,7 +374,11 @@ export async function runEngine(plan: Plan): Promise<EngineRun> {
     hook,
     JSON.stringify({
       site: plan.site,
-      policy: plan.policy,
+      policy:
+        plan.policy === null || reportUri === undefined
+          ? plan.policy
+          : `${plan.policy}; report-uri ${reportUri}`,
+      reportUri: reportUri ?? null,
       events,
       resolveFrom: statSync(plan.scripts).isDirectory() ? join(plan.scripts, 'x.js') : plan.scripts,
       canary: plan.canary,
@@ -412,8 +444,14 @@ export async function runEngine(plan: Plan): Promise<EngineRun> {
   collect(parsed, found, (file) => plain(relative(resolve(root), resolve(work, file))));
   const kept = readLimited(events, eventsLimit);
   const lines = (kept ?? '').split('\n');
-  const seen = lines.map(readEvent).filter((event): event is Event => event !== undefined);
-  const base = { engine: plan.engine, events: seen, refusedEarly: early };
+  const own = lines.map(readEvent).filter((event): event is Event => event !== undefined);
+  const told = plan.listener?.take(id) ?? [];
+  const seen = [...own, ...unheard(own, told)];
+  const reportsHeard =
+    plan.canary && plan.listener !== undefined
+      ? told.some((one) => one.path === canaryPath)
+      : undefined;
+  const base = { engine: plan.engine, events: seen, refusedEarly: early, reportsHeard };
   if (early) {
     return { ...base, problem: undefined, scripts: [], canary: 'none' };
   }

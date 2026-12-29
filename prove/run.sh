@@ -25,7 +25,7 @@ cleanup() {
 trap cleanup EXIT
 
 runner() {
-  docker run --rm --network "$network" --cpus 2 --memory 1400m --pids-limit 1024 \
+  docker run --rm --network "$network" --cpus 2 --memory 1200m --pids-limit 1024 \
     -v "$volume":/work -w /work/cspprove "$@"
 }
 
@@ -42,7 +42,7 @@ for app in $apps; do
     gitea) extra=(-e GITEA__security__INSTALL_LOCK=true -e GITEA__database__DB_TYPE=sqlite3 -e GITEA__server__ROOT_URL=http://cspprove-prove-app:3000/ -e GITEA__server__DOMAIN=cspprove-prove-app) ;;
     forgejo) extra=(-e FORGEJO__security__INSTALL_LOCK=true -e FORGEJO__database__DB_TYPE=sqlite3 -e FORGEJO__server__ROOT_URL=http://cspprove-prove-app:3000/ -e FORGEJO__server__DOMAIN=cspprove-prove-app) ;;
   esac
-  docker run -d --name cspprove-prove-app --network "$network" --cpus 1 --memory 500m --pids-limit 512 \
+  docker run -d --name cspprove-prove-app --network "$network" --cpus 1 --memory 700m --pids-limit 512 \
     "${extra[@]}" "${source[$app]}" > /dev/null
   site=http://cspprove-prove-app:${port[$app]}
   runner "$image" node -e "

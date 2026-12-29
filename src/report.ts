@@ -116,7 +116,9 @@ export function text(report: Report, brief = false): string {
     );
   }
   if (judgement.metaCsp.length > 0) {
-    loud(`a meta element carries a policy as well, and it stays: ${names(judgement.metaCsp)}`);
+    loud(
+      `a policy in a meta element was taken out first on ${some(judgement.metaCsp.length, 'page')}: ${names(judgement.metaCsp)}`,
+    );
   }
   loud('');
   const width = Math.max(...judgement.counts.map(({ engine }) => engine.length), 0);

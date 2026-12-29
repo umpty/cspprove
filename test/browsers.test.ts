@@ -169,16 +169,12 @@ test(
       ],
       nonce,
     );
-    assert.ok(result.status === 3 || result.status === 1, result.stdout);
-    assert.match(
-      result.stdout,
-      /\/meta-csp carries a policy in a meta element, so what it refuses cannot be told/,
-    );
-    assert.doesNotMatch(result.stdout, /^holds for/m);
+    assert.equal(result.status, 0, result.stdout);
+    assert.match(result.stdout, /^holds for 2 scripts/m);
     assert.match(result.stdout, /the policy of the site was taken out first on 1 page: \/own-csp/);
     assert.match(
       result.stdout,
-      /a meta element carries a policy as well, and it stays: \/meta-csp/,
+      /a policy in a meta element was taken out first on 1 page: \/meta-csp/,
     );
     assert.match(result.stdout, /the nonce is the same in two loads of \/nonce-static/);
     assert.match(
@@ -491,14 +487,13 @@ const own = "default-src 'self'";
 const named = (name: string) => ['run', '--site', 'SITE', '--scripts', join(fixtures, name)];
 
 test(
-  'a page reached through a redirect is not proven, and the script does not fail',
+  'a page reached through a redirect is tested under the policy, and the script does not fail',
   slow,
   async () => {
     const result = await run(named('redirect'), own);
-    assert.equal(result.status, 3, result.stdout);
-    assert.match(result.stdout, /\/landed.*(redirect)/);
-    assert.doesNotMatch(result.stdout, /^holds for/m);
-    assert.doesNotMatch(result.stdout, /fails under the policy/);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/landed\.png {2}on \/landed/);
+    assert.doesNotMatch(result.stdout, /reached through a redirect|fails under the policy/);
   },
 );
 
@@ -519,20 +514,27 @@ test('a site that only reports does not hide what the policy refuses', slow, asy
   assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/ro\.png {2}on \/ro/);
 });
 
-test('a frame with its own document is looked at, or not proven', slow, async () => {
+test('a frame with its own document is looked at in every browser', slow, async () => {
   const result = await run(named('srcdoc'), own);
-  assert.notEqual(result.status, 0, result.stdout);
-  assert.doesNotMatch(result.stdout, /^holds for/m);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /srcdoc\.png/);
 });
 
-test('a worker from a blob is not proven', slow, async () => {
-  const result = await run(
-    named('worker'),
-    "default-src 'self'; script-src 'self'; worker-src blob:; script-src-elem 'self' 'unsafe-inline'",
-  );
-  assert.equal(result.status, 3, result.stdout);
-  assert.match(result.stdout, /a worker was started/);
-});
+test(
+  'a worker from a blob is found, or not proven where the browser does not report',
+  slow,
+  async () => {
+    const result = await run(
+      named('worker'),
+      "default-src 'self'; script-src 'self'; worker-src blob:; script-src-elem 'self' 'unsafe-inline'",
+    );
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.doesNotMatch(result.stdout, /^holds for/m);
+    if (every.includes('chromium')) {
+      assert.match(result.stdout, /w\.json/);
+    }
+  },
+);
 
 test('a script that clears the routes is not proven', slow, async () => {
   const result = await run(named('unroute'), own);
@@ -566,3 +568,55 @@ test('a host without a scheme refuses in every browser', slow, async () => {
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/pic\.png/);
 });
+
+const noted = (name: string, directive: string, blocked: RegExp) => ({ name, directive, blocked });
+
+for (const found of [
+  noted('form', 'img-src', /\/in\.png {2}on \/in /),
+  noted('redirframe', 'img-src', /\/landed\.png {2}on \/landed /),
+  noted('written', 'img-src', /\/written\.png {2}on (\/written |about:)/),
+  noted('rewrite', 'img-src', /\/rewrite\.png {2}on \/rewrite /),
+  noted('stops', 'img-src', /\/stops\.png {2}on \/stops /),
+  noted('obj', 'img-src', /\/landed\.png {2}on \/landed /),
+]) {
+  test(
+    `a refusal on ${found.name} is found in every browser, and the script does not fail`,
+    slow,
+    async () => {
+      const result = await run(named(found.name), own);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stdout, found.blocked);
+      assert.doesNotMatch(result.stdout, /fails under the policy|without the policy/);
+      assert.doesNotMatch(result.stdout, /reached through a redirect/);
+    },
+  );
+}
+
+test('a frame that may not be framed is found by the report of the browser', slow, async () => {
+  const result = await run(named('embed2'), "default-src 'self'; frame-ancestors 'none'");
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /frame-ancestors /);
+});
+
+test(
+  'a shared worker from a blob is found, or not proven where the browser does not report',
+  slow,
+  async () => {
+    const result = await run(named('shared'), "default-src 'self'; worker-src blob:");
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.doesNotMatch(result.stdout, /^holds for/m);
+    if (every.includes('chromium')) {
+      assert.match(result.stdout, /shared\.json {2}on blob:|shared\.json/);
+    }
+  },
+);
+
+test(
+  'a script that reads the address at once after a redirect passes in both runs',
+  slow,
+  async () => {
+    const result = await run(named('redirframe'), own);
+    assert.doesNotMatch(result.stdout, /without the policy/);
+    assert.match(result.stdout, /without policy 1 of 1 pass {3}with policy 1 of 1 pass/);
+  },
+);

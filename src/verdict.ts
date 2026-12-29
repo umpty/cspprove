@@ -27,7 +27,6 @@ export interface Judgement {
   counts: Counts[];
   failures: Failure[];
   refusals: Refusal[];
-  framed: string[];
   notProven: string[];
   pages: Map<string, string[]>;
   siteCsp: string[];
@@ -78,7 +77,6 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
     counts: [],
     failures: [],
     refusals: [],
-    framed: [],
     notProven: [],
     pages: new Map(),
     siteCsp: [],
@@ -112,6 +110,12 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
       );
       result.counts.push({ engine: run.engine, without: undefined, with: undefined });
       continue;
+    }
+    if (run.reportsHeard === false) {
+      push(
+        result.notProven,
+        `${run.engine}: the reports that the browser sends of a refusal did not arrive, so a refusal that a page hides is not seen`,
+      );
     }
     const base = byKey(before.scripts);
     const now = byKey(run.scripts);
@@ -172,13 +176,6 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
         }
         if (event.metaCsp) {
           push(result.metaCsp, event.path);
-          push(
-            result.notProven,
-            `${run.engine}: ${event.path} carries a policy in a meta element, so what it refuses cannot be told from the policy under test`,
-          );
-        }
-        if (event.frame === 'frame') {
-          push(result.framed, event.path);
         }
       } else if (
         event.t === 'violation' &&

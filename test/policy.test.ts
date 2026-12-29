@@ -97,3 +97,10 @@ test('leaves the places a policy reports to out of the test', () => {
   assert.equal(made.text, "default-src 'self'");
   assert.deepEqual(made.left, ['report-uri', 'report-to']);
 });
+
+test('frame-ancestors and sandbox are never taken out, and only the sources of the others are', () => {
+  const policy = parsePolicy(
+    "default-src 'self'; frame-ancestors 'none' https://a.example; sandbox allow-scripts; img-src data:",
+  );
+  assert.deepEqual(sources(policy).map(label), ["default-src 'self'", 'img-src data:']);
+});

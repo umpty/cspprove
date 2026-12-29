@@ -39,6 +39,7 @@ export function run(
     events: [...base, ...events],
     canary: 'none',
     refusedEarly: false,
+    reportsHeard: undefined,
     ...extra,
   };
 }

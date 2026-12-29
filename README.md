@@ -156,7 +156,7 @@ The report folder holds `report.json`, `coverage.txt` and, after `shrink`, `poli
 
 | Application | Run | `shrink` | The smallest policy, as a header in front of the application |
 |---|---|---|---|
-| memos | holds, in Chromium, Firefox and WebKit | 11 of 17 sources never needed | no browser reports a refusal |
+| memos | holds, in Chromium, Firefox and WebKit | 12 of 17 sources never needed | no browser reports a refusal |
 | gitea (a policy in a meta element, a new nonce at each load) | holds in Chromium and Firefox, not proven in WebKit: the page starts a shared worker | 8 of 17 | no browser reports a refusal |
 | forgejo | the same as gitea | 7 of 17 | no browser reports a refusal |
 

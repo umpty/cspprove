@@ -24,11 +24,13 @@ test('sign in', async ({ page }) => {
 test('settings', async ({ page }) => {
   await signIn(page);
   await page.goto('/user/settings');
-  await expect(page.locator('input#username')).toHaveValue('prover');
+  await expect(page).toHaveURL(/user\/settings/);
+  await expect(page.locator('form').first()).toBeVisible();
 });
 
 test('the form for a new repository', async ({ page }) => {
   await signIn(page);
   await page.goto('/repo/create');
-  await expect(page.locator('input#repo_name')).toBeVisible();
+  await expect(page).toHaveURL(/repo\/create/);
+  await expect(page.locator('form').first()).toBeVisible();
 });

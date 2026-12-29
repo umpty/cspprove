@@ -411,3 +411,10 @@ test('the script of a worker is answered with the policy, and a plain script is 
     new RegExp(`^${policy}; report-uri`, 'u'),
   );
 });
+
+test('a page that went on while it was answered is no failure, anything else is said', async () => {
+  const went = await go('drive');
+  assert.deepEqual(at(went.driven, 'calls', 'gone'), [['abort']]);
+  assert.match(went.out, /a page could not be answered by the hook \(something odd\)/);
+  assert.doesNotMatch(went.out, /disposed/);
+});

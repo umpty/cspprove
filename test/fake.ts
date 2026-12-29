@@ -70,7 +70,7 @@ function route(options) {
     async fetch() {
       if (options.fail) throw new Error('refused to connect');
       const response = options.response;
-      return { status: () => response.status, headers: () => response.headers, body: async () => Buffer.from(response.body) };
+      return { status: () => response.status, headers: () => response.headers, body: async () => { if (options.bodyFails) throw new Error(options.bodyFails); return Buffer.from(response.body); } };
     },
     async fulfill(given) { if (options.noRedirect && given.status >= 300 && given.status < 400) throw new Error('Cannot fulfill with redirect status'); calls.push(['fulfill', given]); },
     async continue() { calls.push(['continue']); },
@@ -121,6 +121,12 @@ async function drive() {
   const popup = route({ url: site + '/popup', popup: true, response: { ...answer, headers: { 'content-type': 'text/html' } } });
   const worker = route({ url: site + '/js/worker.js', type: 'script', dest: 'worker', response: { status: 200, headers: { 'content-type': 'text/javascript', 'content-security-policy': "default-src 'none'" }, body: 'self.x = 1' } });
   const plainScript = route({ url: site + '/js/app.js', type: 'script', dest: 'script', response: answer });
+  const gone = route({ url: site + '/gone', bodyFails: 'apiResponse.body: Response has been disposed', response: answer });
+  const odd = route({ url: site + '/odd', bodyFails: 'something odd', response: answer });
+  await serve(gone);
+  await serve(odd);
+  pages.gone = gone;
+  pages.odd = odd;
   for (const one of [redirect, webkitRedirect, posted, popup, permanent, worker, plainScript]) await serve(one);
   const chromiumWorker = route({ url: site + '/js/w2.js', type: 'script', dest: 'none', response: { status: 200, headers: { 'content-type': 'text/javascript' }, body: 'self.y = 1' } });
   await serve(chromiumWorker);

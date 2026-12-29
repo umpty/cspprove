@@ -63,7 +63,8 @@ for app in $apps; do
     docker run -d --name cspprove-prove-proxy --network "$network" --cpus 0.5 --memory 100m \
       -v "$volume":/work "$image" node /work/cspprove/prove/proxy.mjs "$site" 8080 "/work/out-$app/policy.min.txt" > /dev/null
     sleep 2
-    runner -e SITE=http://cspprove-prove-proxy:8080 "$image" npx playwright test --config "prove/$app/playwright.config.ts" --reporter line || echo "exit $?"
+    projects=(); for one in ${shrunk[$app]//,/ }; do projects+=(--project "$one"); done
+    runner -e SITE=http://cspprove-prove-proxy:8080 "$image" npx playwright test --config "prove/$app/playwright.config.ts" "${projects[@]}" --workers 1 --reporter line || echo "exit $?"
     runner "$image" node -e "fetch('http://cspprove-prove-proxy:8080/__csp-count').then((r) => r.json()).then((list) => console.log('refusals reported by the browsers:', list.length, list.slice(0, 3)))"
     docker rm -f cspprove-prove-proxy > /dev/null
   fi

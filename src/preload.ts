@@ -350,7 +350,20 @@ function install(options: Settings): void {
     });
   }
 
+  /** A page that went on while its answer was made is not a failure of the run. Anything else is said. */
   async function serve(route: Route): Promise<void> {
+    try {
+      await answer(route);
+    } catch (error) {
+      const message = error instanceof Error ? (error.message.split('\n')[0] ?? '') : '';
+      if (!/disposed|closed|already handled|aborted|navigat|interrupted/iu.test(message)) {
+        unseen(`a page could not be answered by the hook (${message.slice(0, 80)})`);
+      }
+      await route.abort().catch(() => undefined);
+    }
+  }
+
+  async function answer(route: Route): Promise<void> {
     answering.add(route);
     const request = route.request();
     const address = new URL(request.url());

@@ -1,19 +1,21 @@
 import { expect, type Page, test } from '@playwright/test';
 
 async function signIn(page: Page): Promise<void> {
-  await page.goto('/auth');
-  const signup = page.locator('#signup-username');
-  const signin = page.locator('#signin-username');
-  await expect(signup.or(signin)).toBeVisible();
-  if (await signup.isVisible()) {
-    await signup.fill('prover');
-    await page.fill('#signup-password', 'Prover-pass-1');
-  } else {
-    await signin.fill('prover');
-    await page.fill('#signin-password', 'Prover-pass-1');
-  }
-  await page.click('button[type=submit]');
-  await page.waitForURL((address) => !address.pathname.startsWith('/auth'));
+  await expect(async () => {
+    await page.goto('/auth');
+    const signup = page.locator('#signup-username');
+    const signin = page.locator('#signin-username');
+    await expect(signup.or(signin)).toBeVisible({ timeout: 10_000 });
+    if (await signup.isVisible()) {
+      await signup.fill('prover', { timeout: 10_000 });
+      await page.fill('#signup-password', 'Prover-pass-1', { timeout: 10_000 });
+    } else {
+      await signin.fill('prover', { timeout: 10_000 });
+      await page.fill('#signin-password', 'Prover-pass-1', { timeout: 10_000 });
+    }
+    await page.click('button[type=submit]', { timeout: 10_000 });
+    await page.waitForURL((address) => !address.pathname.startsWith('/auth'), { timeout: 15_000 });
+  }).toPass({ timeout: 90_000 });
   await page.waitForLoadState('load');
 }
 

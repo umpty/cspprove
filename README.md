@@ -100,12 +100,16 @@ reads the policy with the evaluator of Google and the rules of this program, and
 - Chromium gets `--disable-features=LocalNetworkAccessChecks`: a page the hook answers has no network address, and Chromium would otherwise refuse its requests to a site on this machine.
 - The run with the policy begins in each browser with a canary page that has a policy of its own, and the browser must refuse its inline script. A browser that does not is not proven.
 - Every page of the site that the browser gets must be one that the hook answered. A page that was not is named with the reason, and the run is not proven: a script that answers a page itself with `page.route`, one that clears the routes, and a browser started with `connect` or `connectOverCDP`.
-- A redirect of the site is answered with a page that sends the browser on to the same address, in every browser and in both runs, so that the next page is an ordinary request that the hook answers. `page.goto` of a script returns when the last page is there, so that `page.url()` right after it is the address after the redirect. A redirect with status 307 or 308 repeats the request, and here it is made again as a GET: it is not proven. The Referer of the next page is the page that sends on.
+- A redirect of the site is answered with a page that sends the browser on to the same address, in every browser and in both runs, so that the next page is an ordinary request that the hook answers. `page.goto` of a script returns when the last page is there, so that `page.url()` right after it is the address after the redirect. A redirect with status 307 or 308 repeats the request, and here it is made again as a GET: it is not proven. The Referer of the next page is the page that sends on. A `#part` in the address that the script asks for is lost, and `page.goto` returns the answer of the page that sends on (status 200), not that of the last page. A script that goes to another origin to sign in is not held up: only a redirect inside the site is waited for.
 - The policy of the site, enforced or report only, and a policy in a `<meta>` element, are taken out in both runs, and the pages where there was one are named. Whatever the policy of the site keeps out today runs in both runs. If the new policy refuses it, it is listed as refused by the new policy. A script that checks the header of the site itself fails without the policy, and is named as such.
 - The policy that the browser gets has `report-uri` to a listener of cspprove on 127.0.0.1, which nothing outside the machine can reach. What arrives there is counted next to what the pages tell, so that a refusal in a frame that a script writes, in a page that is rewritten, in a page that stops the events, in a frame that may not be framed (`frame-ancestors`), and in a worker (Chromium and Firefox) is found. A browser whose canary report does not arrive is not proven.
-- What stays not proven: a worker in WebKit, which does not report what it refuses; `sandbox` in the policy; a redirect with 307 or 308; a page that is too large to take a meta policy out of; whatever else the run names under `not proven`.
+- What stays not proven: a worker in WebKit, which does not report what it refuses; a page of the site in `object` or `embed` in Firefox, which does not hand it to the hook; an https site in WebKit, where the https page may not send its reports to the listener on http, so that the reports of the browser do not arrive; `sandbox` in the policy; a redirect with 307 or 308; a page that is too large to take a meta policy out of; whatever else the run names under `not proven`.
 - Ctrl-C and `kill` stop the browsers and remove the files of the run. After `kill -9` the temporary folder and the browser profiles stay, and the browsers go on until the scripts end.
 - The policy is tested as a header. `report-uri` and `report-to` are left out, so nothing goes to your collector.
+
+### Which script saw a refusal
+
+The name of the script after a refusal is a guess. A refusal that the page tells carries the time of the page, a refusal that only the browser reports carries the time at which the report arrived, and both are put down to the script that was running then. A late report can be put down to the next script. For `shrink` it makes no difference: any refusal counts.
 
 ### Nonces
 
@@ -152,13 +156,14 @@ The report folder holds `report.json`, `coverage.txt` and, after `shrink`, `poli
 
 ## Proven on real applications
 
-`make prove` runs it against memos, gitea and forgejo in containers, with a script that signs in and visits a few pages. The numbers below are from that run, with a policy of 17 sources written by hand for each.
+`make prove` runs it against memos, gitea, forgejo and linkding in containers, with a script that signs in and visits a few pages. The numbers below are from that run, with a policy of 14 to 17 sources written by hand for each.
 
 | Application | Run | `shrink` | The smallest policy, as a header in front of the application |
 |---|---|---|---|
 | memos | holds, in Chromium, Firefox and WebKit | 12 of 17 sources never needed | no browser reports a refusal |
 | gitea (a policy in a meta element, a new nonce at each load) | holds in Chromium and Firefox, not proven in WebKit: the page starts a shared worker | 8 of 17 | no browser reports a refusal |
 | forgejo | the same as gitea | 7 of 17 | no browser reports a refusal |
+| linkding (Django, a redirect with an empty answer) | holds, in Chromium, Firefox and WebKit | 7 of 15, with `'unsafe-inline'` kept for scripts | no browser reports a refusal |
 
 The last column is a run of the same scripts without cspprove, through a small proxy that sets the policy and collects what the browsers report. A refusal there would mean that the proof was wrong. Without the browsers that `shrink` used it was not empty: gitea reports `manifest-src` in WebKit, where nothing was proven.
 

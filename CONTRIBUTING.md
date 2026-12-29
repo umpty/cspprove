@@ -26,4 +26,4 @@ runs the lint, tests and audit of CI. `make fmt` formats. A change is ready when
 
 ## Proving it on real applications
 
-`make prove` starts memos, gitea and forgejo one after the other in containers, signs in with a script, runs `run` and `shrink` in three browsers, and then puts the smallest policy as a header in front of the application and runs the same scripts without cspprove: no browser may report a refusal. It needs Docker, takes about an hour, and keeps the code, the results and the browsers' work in a Docker volume that it removes at the end. Set `APPS=memos` to take one.
+`make prove` starts memos, gitea, forgejo and linkding one after the other in containers, signs in with a script, runs `run` and `shrink` in three browsers, and then puts the smallest policy as a header in front of the application and runs the same scripts without cspprove: no browser may report a refusal. It needs Docker, takes about an hour, and keeps the code, the results and the browsers' work in a Docker volume that it removes at the end. Set `APPS=memos` to take one.

@@ -569,23 +569,44 @@ test('a host without a scheme refuses in every browser', slow, async () => {
   assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/pic\.png/);
 });
 
-const noted = (name: string, directive: string, blocked: RegExp) => ({ name, directive, blocked });
+const names = (list: string[]) => list.join(', ');
+const unless = (...gone: string[]) => every.filter((engine) => !gone.includes(engine));
+/** The line of one refusal names the browsers that found it: all that were asked, not one of them. */
+const found = (source: string, engines: string[]) =>
+  new RegExp(`${source} {2}${names(engines)}( {2}|\\n)`, 'u');
+const eachSeen = (out: string, source: string, engines: string[]) => {
+  for (const engine of engines) {
+    assert.match(out, new RegExp(`${source} {2}[^\\n]*\\b${engine}\\b`, 'u'), engine);
+  }
+};
 
-for (const found of [
-  noted('form', 'img-src', /\/in\.png {2}on \/in /),
-  noted('redirframe', 'img-src', /\/landed\.png {2}on \/landed /),
-  noted('written', 'img-src', /\/written\.png {2}on (\/written |about:)/),
-  noted('rewrite', 'img-src', /\/rewrite\.png {2}on \/rewrite /),
-  noted('stops', 'img-src', /\/stops\.png {2}on \/stops /),
-  noted('obj', 'img-src', /\/landed\.png {2}on \/landed /),
+for (const one of [
+  { name: 'form', source: '\\/in\\.png {2}on \\/in', engines: every },
+  { name: 'redirframe', source: '\\/landed\\.png {2}on \\/landed', engines: every },
+  {
+    name: 'written',
+    source: '\\/written\\.png {2}on (\\/written|about:)',
+    engines: every,
+    apart: true,
+  },
+  { name: 'rewrite', source: '\\/rewrite\\.png {2}on \\/rewrite', engines: every },
+  { name: 'stops', source: '\\/stops\\.png {2}on \\/stops', engines: every },
+  { name: 'obj', source: '\\/landed\\.png {2}on \\/landed', engines: unless('firefox') },
 ]) {
   test(
-    `a refusal on ${found.name} is found in every browser, and the script does not fail`,
+    `a refusal on ${one.name} is found in every browser that can, and the script does not fail`,
     slow,
     async () => {
-      const result = await run(named(found.name), own);
+      const result = await run(named(one.name), own);
       assert.equal(result.status, 1, result.stdout);
-      assert.match(result.stdout, found.blocked);
+      if (one.apart) eachSeen(result.stdout, one.source, one.engines);
+      else assert.match(result.stdout, found(one.source, one.engines));
+      if (one.name === 'obj' && every.includes('firefox')) {
+        assert.match(
+          result.stdout,
+          /firefox: \/landed was in (object|embed) and not answered by the hook/,
+        );
+      }
       assert.doesNotMatch(result.stdout, /fails under the policy|without the policy/);
       assert.doesNotMatch(result.stdout, /reached through a redirect/);
     },
@@ -599,14 +620,18 @@ test('a frame that may not be framed is found by the report of the browser', slo
 });
 
 test(
-  'a shared worker from a blob is found, or not proven where the browser does not report',
+  'a shared worker from a blob is found where the browser reports, and not proven in webkit',
   slow,
   async () => {
     const result = await run(named('shared'), "default-src 'self'; worker-src blob:");
     assert.notEqual(result.status, 0, result.stdout);
     assert.doesNotMatch(result.stdout, /^holds for/m);
-    if (every.includes('chromium')) {
-      assert.match(result.stdout, /shared\.json {2}on blob:|shared\.json/);
+    eachSeen(result.stdout, 'shared\\.json {2}on \\S+', unless('webkit'));
+    if (every.includes('webkit')) {
+      assert.match(
+        result.stdout,
+        /webkit: a SharedWorker was started: webkit does not report what a worker refuses/,
+      );
     }
   },
 );
@@ -628,4 +653,33 @@ test('a worker with a script of the site is under the policy too', slow, async (
   if (every.includes('chromium')) {
     assert.match(result.stdout, /wscript\.json/);
   }
+});
+
+test(
+  'a script of the site that redirects to another origin is found in every browser',
+  slow,
+  async () => {
+    const result = await run(named('jsredir'), own);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(
+      result.stdout,
+      found('script-src-elem http:\\/\\/127\\.0\\.0\\.1:\\d+\\/r\\.js {2}on \\/jsredir', every),
+    );
+  },
+);
+
+test('a redirect with an empty answer, as Django sends it, is proven', slow, async () => {
+  const result = await run(named('dj'), own);
+  assert.doesNotMatch(result.stdout, /too large/);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, found('\\/in\\.png {2}on \\/in', every));
+});
+
+test('signing in at another origin and coming back is quick and proven', slow, async () => {
+  const result = await run(named('sso'), own);
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(
+    result.stdout,
+    new RegExp(`^holds for 1 script and \\d+ pages? in ${names(every)}$`, 'mu'),
+  );
 });

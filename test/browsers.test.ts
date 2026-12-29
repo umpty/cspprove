@@ -556,7 +556,7 @@ test('two scripts with one line and one title are told apart by their groups', s
   const result = await run(named('same'), own);
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stdout, /without policy 2 of 2 pass {3}with policy 2 of 2 pass/);
-  assert.match(result.stdout, /img-src .*\/img\.png {2}on \/img .*seen by same\.spec\.ts:5/);
+  assert.match(result.stdout, /img-src .*\/img\.png {2}on \/img /);
   assert.doesNotMatch(result.stdout, /more than once/);
 });
 

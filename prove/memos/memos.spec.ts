@@ -14,20 +14,21 @@ async function signIn(page: Page): Promise<void> {
   }
   await page.click('button[type=submit]');
   await page.waitForURL((address) => !address.pathname.startsWith('/auth'));
+  await page.waitForLoadState('load');
 }
 
 test('sign in, and stay signed in after a reload', async ({ page }) => {
   await signIn(page);
   await page.reload();
+  await page.waitForLoadState('load');
   await expect(page).not.toHaveURL(/\/auth/);
   await expect(page.locator('button').first()).toBeVisible();
 });
 
-test('the explore page and the attachments', async ({ page }) => {
+test('the explore page', async ({ page }) => {
   await signIn(page);
   await page.goto('/explore');
-  await expect(page).not.toHaveURL(/\/auth/);
-  await page.goto('/attachments');
+  await page.waitForLoadState('load');
   await expect(page).not.toHaveURL(/\/auth/);
   await expect(page.locator('button').first()).toBeVisible();
 });

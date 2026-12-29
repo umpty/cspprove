@@ -52,9 +52,9 @@ TypeScript on Node ([stack.md](https://github.com/umpty/handbook/blob/main/stack
 - A crawler. Pages are what the scripts visit, and a list of pages names the gaps.
 - Writing a policy from a crawl: csp-analyser does that.
 - Writing the scripts, collecting reports of visitors, changing the server.
-- Service workers, and workers' own responses: they carry their own policy and are blocked or left alone, and the output says so.
+- Service workers, which are blocked, and workers of other sites. The script of a worker of the site gets the policy. What a worker refuses is reported by Chromium and Firefox, and not by WebKit, where a worker is not proven.
 - Report-only policies, and more than one policy at a time.
-- A policy delivered in a `<meta>` element. It is tested as a header.
+- A policy delivered in a `<meta>` element: the policy of the site in it is taken out, and the policy under test is delivered as a header.
 - Documents that a script builds with `setContent` or a `data:` address: they do not come from the site, carry no header and are not counted as pages.
 
 ## Updates
@@ -78,15 +78,16 @@ As the template: `npm install --global --allow-remote=root` from the release, an
 | The policy file | At most 64 KiB, one policy, no control or invisible characters, no report-only |
 | `--pages`, `--config` | At most 1 MiB. A page of another origin is refused |
 | The scripts | Run as code with your rights, as `playwright test` does. They are yours. The browser that they start gets the policy, whatever the script asks for |
-| Responses of the site | Read at most 256 KiB of a page, for a meta policy and nonces. A page that announces more than 64 MiB is not served. One that does not announce its length is read whole (issue open). Refusals are written once per page, address and directive, at most 2000 per process, page loads at most 20000, and the rest is said and makes the run unproven |
+| Responses of the site | Read for a meta policy, which is taken out, and for nonces (the first 256 KiB). A page that announces more than 64 MiB is not served. One that does not announce its length is read whole (issue open). Refusals are written once per page, address and directive, at most 2000 per process, page loads at most 20000, and the rest is said and makes the run unproven |
 | Playwright's report and the events file | Parsed into typed values. A file that is too large or missing is a run that did not finish, never an empty result |
+| Reports of the browsers | The listener is on 127.0.0.1 only, takes at most 64 KiB a report and 2000 reports a run, and reads the address of a page and what was refused, cleaned like all addresses |
 | Output | Addresses lose user, query and fragment. Long mixed path segments become `:id`. Cookies and tokens in messages are hidden. Control and invisible characters are written out. All of it goes through one module |
 
 What it does not defend against: scripts that act on a site. It does what they do, so against a site that is not a test site it needs `--production`.
 
 ## Deviations
 
-- A page reached through a redirect is not tested under the policy: Playwright does not hand the second request to a route, so the page is named as not proven.
+- A redirect of the site is answered with a page that sends the browser on to the same address, in both runs and every browser, because Playwright does not hand the request after a redirect to a route and WebKit cannot answer a redirect. `page.goto` is wrapped so that it returns when the last page is there. A 307 or 308 repeats the request as a GET: not proven.
 - Linux and macOS only, so `.github/platforms` has no Windows. The runner of the scripts is stopped by its process group, which Windows does not have, and the tests use `pgrep`, links and file modes. A later slice can bring it.
 - `run` does not stop and resume: a run is short, and its parts (without, with, canary) are fast. A run that is stopped by a signal leaves nothing behind. After `kill -9` the temporary folder and the browser profiles stay, and the browsers go on until the scripts end: the time limit lives in the process that was killed.
 - No rate limit or user agent of its own: it sends no requests itself. The browser sends what the scripts make it send, and the hook only changes the answers.

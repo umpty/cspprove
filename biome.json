@@ -48,7 +48,7 @@
   },
   "overrides": [
     {
-      "includes": ["test/fixtures/*.config.ts"],
+      "includes": ["test/fixtures/*.config.ts", "prove/*/playwright.config.ts"],
       "linter": {
         "rules": {
           "style": {

@@ -275,7 +275,11 @@ for (const username of ['lax', 'strict']) {
     const [forwarder, settings] = await forwarding(secure);
     const [socket, said] = await tunnel(settings, new URL(secure).host, username);
     assert.match(said, /^HTTP\/1\.1 200/);
-    const inside = secureConnect({ socket, rejectUnauthorized: false });
+    const inside = secureConnect({
+      socket,
+      ca: certificate.cert,
+      checkServerIdentity: () => undefined,
+    });
     const text = all(inside);
     inside.write(
       `GET /page HTTP/1.1\r\nhost: ${new URL(secure).host}\r\nconnection: close\r\n\r\n`,

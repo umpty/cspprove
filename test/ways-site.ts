@@ -48,8 +48,7 @@ export async function startWays(secure: boolean): Promise<Ways> {
     top: picture,
     frame: () => '<iframe src="/w/frame/inner"></iframe>',
     tab: () => '<a id="go" target="_blank" href="/w/tab/inner">open</a>',
-    away: () =>
-      `<a id="go" href="${far}/idp?to=${encodeURIComponent(`${site}/w/away/inner`)}">go</a>`,
+    away: () => `<a id="go" href="${far}/idp">go</a>`,
     ahead: () =>
       `<script type="speculationrules">{"prerender":[{"source":"list","urls":["/w/ahead/inner"]}]}</script><a id="go" href="/w/ahead/inner">go</a>`,
     object: () => '<object data="/w/object/inner" type="text/html"></object>',
@@ -114,7 +113,7 @@ export async function startWays(secure: boolean): Promise<Ways> {
     const url = new URL(request.url ?? '/', 'http://x');
     const way = /^\/hit\/([a-z]+)/u.exec(url.pathname)?.[1];
     if (url.pathname === '/idp') {
-      moved(response, url.searchParams.get('to') ?? '/');
+      moved(response, `${site}/w/away/inner`);
     } else if (way === undefined) {
       response.writeHead(404).end();
     } else {

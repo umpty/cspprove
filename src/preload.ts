@@ -1,6 +1,6 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { canaryPath, canaryPolicy, type Event } from './events.ts';
+import { canaryPath, type Event, markHeader, noncesHeader } from './events.ts';
 import { cleanAddress, pagePath } from './redact.ts';
 
 interface Settings {
@@ -8,8 +8,11 @@ interface Settings {
   policy: string | null;
   events: string;
   resolveFrom: string;
-  canary: boolean;
-  reportUri: string | null;
+  /** The forwarding server that answers for the site in this run. */
+  proxy: { server: string; password: string };
+  mark: string;
+  /** For a site on https: the certificate of the forwarding server, by the hash of its key. */
+  spki: string | null;
 }
 
 interface Frame {
@@ -17,41 +20,16 @@ interface Frame {
   page(): unknown;
 }
 interface Request {
-  url(): string;
-  allHeaders(): Promise<Record<string, string>>;
   redirectedFrom(): unknown;
   resourceType(): string;
   isNavigationRequest(): boolean;
   frame(): Frame;
 }
-interface Response {
-  status(): number;
-  headers(): Record<string, string>;
-  body(): Promise<Buffer>;
-}
-interface Route {
-  request(): Request;
-  fetch(options: { maxRedirects: number }): Promise<Response>;
-  fulfill(options: {
-    status: number;
-    headers: Record<string, string>;
-    body: Buffer | string;
-  }): Promise<void>;
-  continue(): Promise<void>;
-  fallback(): Promise<void>;
-  abort(): Promise<void>;
-}
-type Handler = (route: Route, request?: unknown) => unknown;
-interface Routing {
-  route(match: unknown, handler: Handler, options?: unknown): Promise<void>;
-}
-interface Page extends Routing {
+interface Page {
   evaluate(script: string): Promise<unknown>;
-  goto(url: string, options?: unknown): Promise<unknown>;
-  waitForURL(url: (address: URL) => boolean, options?: unknown): Promise<unknown>;
-  on(name: 'worker' | 'framenavigated', listener: (value: unknown) => void): unknown;
+  on(name: 'worker', listener: () => void): unknown;
 }
-interface Context extends Routing {
+interface Context {
   pages(): Page[];
   on(name: 'page', listener: (page: Page) => void): unknown;
   on(name: 'response', listener: (response: unknown) => void): unknown;
@@ -114,12 +92,15 @@ function settings(): Settings | undefined {
     return undefined;
   }
   const data = object(JSON.parse(readFileSync(path, 'utf8')));
+  const proxy = object(data?.['proxy']);
   if (
     typeof data?.['site'] !== 'string' ||
     typeof data['events'] !== 'string' ||
     typeof data['resolveFrom'] !== 'string' ||
-    typeof data['canary'] !== 'boolean' ||
-    (data['reportUri'] !== null && typeof data['reportUri'] !== 'string') ||
+    typeof data['mark'] !== 'string' ||
+    typeof proxy?.['server'] !== 'string' ||
+    typeof proxy['password'] !== 'string' ||
+    (data['spki'] !== null && typeof data['spki'] !== 'string') ||
     (data['policy'] !== null && typeof data['policy'] !== 'string')
   ) {
     throw new TypeError('the settings of the hook are not valid');
@@ -129,8 +110,9 @@ function settings(): Settings | undefined {
     policy: data['policy'],
     events: data['events'],
     resolveFrom: data['resolveFrom'],
-    canary: data['canary'],
-    reportUri: data['reportUri'],
+    proxy: { server: proxy['server'], password: proxy['password'] },
+    mark: data['mark'],
+    spki: data['spki'],
   };
 }
 
@@ -156,7 +138,7 @@ function isRequest(value: unknown): value is Request {
   return (
     typeof value === 'object' &&
     value !== null &&
-    ['url', 'redirectedFrom', 'isNavigationRequest', 'frame'].every(
+    ['redirectedFrom', 'resourceType', 'isNavigationRequest', 'frame'].every(
       (name) => typeof Reflect.get(value, name) === 'function',
     )
   );
@@ -222,9 +204,6 @@ function install(options: Settings): void {
     );
   }
 
-  const answering = new WeakSet<Route>();
-  const served = new WeakSet<object>();
-
   /** A tab that was opened has no frame to ask for: it is a page of its own. */
   function frameOf(request: Request): 'main' | 'frame' {
     try {
@@ -232,289 +211,6 @@ function install(options: Settings): void {
     } catch {
       return 'main';
     }
-  }
-
-  function refresh(request: Request, location: string): string {
-    let target = location;
-    try {
-      target = new URL(location, request.url()).href;
-    } catch {
-      target = location;
-    }
-    const safe = target.replace(/&/gu, '&amp;').replace(/"/gu, '&quot;').replace(/</gu, '&lt;');
-    return `<!doctype html><meta http-equiv="refresh" content="0;url=${safe}">`;
-  }
-
-  const metaPolicy =
-    /<meta\b[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy(?:-report-only)?["']?[^>]*>/giu;
-  const pending = new WeakMap<
-    object,
-    { target: string; done: Promise<void>; finish: () => void }
-  >();
-
-  function pageOf(request: Request): object | undefined {
-    try {
-      const page = request.frame().page();
-      return typeof page === 'object' && page !== null ? page : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  /** A page that was sent on by a page that sends it on: a script that asks for the address must wait for the last one. */
-  function going(page: object, target: string): void {
-    pending.get(page)?.finish();
-    let finish = () => {};
-    const done = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    pending.set(page, { target, done, finish });
-  }
-
-  function arrived(page: object, address: string): void {
-    const waiting = pending.get(page);
-    if (waiting !== undefined) {
-      pending.delete(page);
-      waiting.target = address;
-      waiting.finish();
-    }
-  }
-
-  async function settle(page: Page): Promise<void> {
-    for (let hop = 0; hop < 20; hop += 1) {
-      const waiting = pending.get(page);
-      if (waiting === undefined) {
-        return;
-      }
-      const { target } = waiting;
-      await Promise.race([
-        waiting.done,
-        new Promise((resolve) => setTimeout(resolve, 30000).unref()),
-      ]);
-      await page
-        .waitForURL((address) => address.href === target, { timeout: 10000 })
-        .catch(() => undefined);
-      if (pending.get(page) === waiting) {
-        pending.delete(page);
-        return;
-      }
-    }
-  }
-
-  /**
-   * The script of a worker takes the policy of the answer that carries it. Firefox and WebKit say which
-   * request is for a worker. Chromium does not, so there every script of the site gets the policy: on a
-   * script that is not for a worker it does nothing.
-   */
-  async function forWorker(request: Request): Promise<boolean> {
-    const type = request.resourceType();
-    if (type !== 'script' && type !== 'other' && type !== 'xhr') {
-      return false;
-    }
-    try {
-      const destination = (await request.allHeaders())['sec-fetch-dest'];
-      return destination === undefined
-        ? type === 'script'
-        : destination === 'worker' || destination === 'sharedworker';
-    } catch {
-      return false;
-    }
-  }
-
-  async function answerWorker(route: Route, request: Request): Promise<void> {
-    let response: Response;
-    try {
-      response = await route.fetch({ maxRedirects: 0 });
-    } catch {
-      await route.abort();
-      return;
-    }
-    if (response.status() >= 300 && response.status() < 400) {
-      unseen(
-        `${pagePath(request.url())} is a script of the site that redirects: if a worker starts from it, it has no policy`,
-      );
-      await route.continue();
-      return;
-    }
-    const headers: Record<string, string> = {};
-    for (const [name, value] of Object.entries(response.headers())) {
-      const lower = name.toLowerCase();
-      if (
-        !lower.startsWith('content-security-policy') &&
-        !['content-encoding', 'content-length', 'transfer-encoding'].includes(lower)
-      ) {
-        headers[name] = value;
-      }
-    }
-    if (policy !== null) {
-      headers['content-security-policy'] = policy;
-    }
-    served.add(request);
-    await route.fulfill({
-      status: response.status(),
-      headers,
-      body: await response.body(),
-    });
-  }
-
-  /** A page that went on while its answer was made is not a failure of the run. Anything else is said. */
-  async function serve(route: Route): Promise<void> {
-    try {
-      await answer(route);
-    } catch (error) {
-      const message = error instanceof Error ? (error.message.split('\n')[0] ?? '') : '';
-      if (!/disposed|closed|already handled|aborted|navigat|interrupted/iu.test(message)) {
-        unseen(`a page could not be answered by the hook (${message.slice(0, 80)})`);
-      }
-      await route.abort().catch(() => undefined);
-    }
-  }
-
-  async function answer(route: Route): Promise<void> {
-    answering.add(route);
-    const request = route.request();
-    const address = new URL(request.url());
-    if (options.canary && address.pathname === canaryPath) {
-      served.add(request);
-      await route.fulfill({
-        status: 200,
-        headers: {
-          'content-type': 'text/html',
-          'content-security-policy':
-            options.reportUri === null
-              ? canaryPolicy
-              : `${canaryPolicy}; report-uri ${options.reportUri}`,
-        },
-        body: `<!doctype html><title>canary</title><script>document.title='ran'</script><img src="http://127.0.0.1:9/x.png">`,
-      });
-      return;
-    }
-    if (await forWorker(request)) {
-      await answerWorker(route, request);
-      return;
-    }
-    if (request.resourceType() !== 'document' && !request.isNavigationRequest()) {
-      await route.fallback();
-      return;
-    }
-    const frame = frameOf(request);
-    const path = pagePath(request.url());
-    const lost = (status: number | null) =>
-      visit({
-        t: 'page',
-        time: Date.now(),
-        path,
-        frame,
-        status,
-        siteCsp: false,
-        metaCsp: false,
-        nonces: [],
-      });
-    let response: Response;
-    try {
-      response = await route.fetch({ maxRedirects: 0 });
-    } catch {
-      lost(null);
-      await route.abort();
-      return;
-    }
-    if (Number(response.headers()['content-length'] ?? 0) > 67_108_864) {
-      lost(null);
-      await route.abort();
-      return;
-    }
-    const headers: Record<string, string> = {};
-    let siteCsp = false;
-    for (const [name, value] of Object.entries(response.headers())) {
-      const lower = name.toLowerCase();
-      if (lower === 'content-security-policy' || lower === 'content-security-policy-report-only') {
-        siteCsp = true;
-      } else if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(lower)) {
-        headers[name] = value;
-      }
-    }
-    if (policy !== null) {
-      headers['content-security-policy'] = policy;
-    }
-    const body = await response.body();
-    const status = response.status();
-    const where = headers['location'] ?? headers['Location'];
-    const isHtml = /text\/html/iu.test(headers['content-type'] ?? '');
-    const text = isHtml && body.length <= 16_777_216 ? body.toString('latin1') : '';
-    let metaCsp = false;
-    const cleaned = text.replace(metaPolicy, () => {
-      metaCsp = true;
-      return '';
-    });
-    if (isHtml && text === '' && body.length > 0) {
-      unseen(`${path} is too large to take a policy in a meta element out of`);
-    }
-    const nonces = [...text.slice(0, 262144).matchAll(/\snonce\s*=\s*["']?([^"'\s>]+)/giu)]
-      .slice(0, 50)
-      .map((hit) => hit[1] ?? '');
-    visit({ t: 'page', time: Date.now(), path, frame, status, siteCsp, metaCsp, nonces });
-    served.add(request);
-    const owner = frame === 'main' ? pageOf(request) : undefined;
-    if (status >= 300 && status < 400 && where !== undefined) {
-      if (status === 307 || status === 308) {
-        unseen(
-          `${path} answered ${status}: the request is made again as a GET after a page that sends the browser on`,
-        );
-      }
-      const rest = Object.fromEntries(
-        Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'location'),
-      );
-      if (owner !== undefined) {
-        const target = new URL(where, request.url());
-        if (target.origin === siteOrigin) {
-          going(owner, target.href);
-        }
-      }
-      await route.fulfill({
-        status: 200,
-        headers: { ...rest, 'content-type': 'text/html' },
-        body: refresh(request, where),
-      });
-      return;
-    }
-    if (owner !== undefined) {
-      arrived(owner, request.url());
-    }
-    await route.fulfill({ status, headers, body: metaCsp ? Buffer.from(cleaned, 'latin1') : body });
-  }
-
-  /**
-   * A script that answers a page of the site by itself takes that page away from the hook, and
-   * the page carries no policy. Routes that only mock other requests are none of our business.
-   */
-  function watch(target: Routing): void {
-    const original = target.route.bind(target);
-    target.route = (match, handler, routeOptions) =>
-      original(
-        match,
-        (route, request) => {
-          let page = false;
-          try {
-            const own = route.request();
-            page = own.resourceType() === 'document' && new URL(own.url()).origin === siteOrigin;
-          } catch {
-            page = false;
-          }
-          if (page) {
-            for (const name of ['fulfill', 'continue', 'abort'] as const) {
-              const answer: (...rest: never[]) => Promise<void> = route[name].bind(route);
-              route[name] = (...rest: never[]) => {
-                if (!answering.has(route)) {
-                  write({ t: 'unhooked', time: Date.now(), how: 'a route of the script' });
-                }
-                return answer(...rest);
-              };
-            }
-          }
-          return handler(route, request);
-        },
-        routeOptions,
-      );
   }
 
   const said = new Set<string>();
@@ -525,9 +221,15 @@ function install(options: Settings): void {
     }
   }
 
-  /** Every page of the site that the browser got must be one that the hook answered. */
-  async function applied(value: unknown): Promise<void> {
-    if (policy === null || typeof value !== 'object' || value === null) {
+  /** Redirects carry no document, and 407 is the forwarding server asking for its password. */
+  const empty = [301, 302, 303, 307, 308, 407];
+
+  /**
+   * Every answer of the site that a browser got must show that it came through the forwarding server,
+   * with the policy on it. What does not show it is taken as not having the policy.
+   */
+  function applied(value: unknown): void {
+    if (typeof value !== 'object' || value === null) {
       return;
     }
     const call = (name: string): unknown => {
@@ -535,30 +237,55 @@ function install(options: Settings): void {
       return typeof method === 'function' ? Reflect.apply(method, value, []) : undefined;
     };
     const request = call('request');
-    if (!isRequest(request)) {
-      return;
-    }
     const url = String(call('url'));
     const status = Number(call('status'));
+    const address = URL.parse(url);
     if (
-      new URL(url).origin !== siteOrigin ||
-      (status >= 300 && status < 400) ||
-      served.has(request)
+      !isRequest(request) ||
+      address === null ||
+      !['http:', 'https:'].includes(address.protocol) ||
+      address.origin !== siteOrigin ||
+      address.pathname === canaryPath
     ) {
       return;
     }
-    if (!request.isNavigationRequest()) {
-      const headers: Record<string, string> = await request.allHeaders().catch(() => ({}));
-      const destination = headers['sec-fetch-dest'];
-      if (destination === 'object' || destination === 'embed') {
-        visitUnapplied(pagePath(url), 'frame', `in ${destination} and not answered by the hook`);
-      }
+    const navigation = request.isNavigationRequest();
+    const headers = object(call('headers')) ?? {};
+    const [mark, flags] = String(headers[markHeader] ?? '').split(';');
+    const through =
+      mark === options.mark && (policy === null || headers['content-security-policy'] === policy);
+    const path = pagePath(url);
+    if (navigation) {
+      const nonces = String(headers[noncesHeader] ?? '')
+        .split(' ')
+        .filter((nonce) => nonce !== '');
+      visit({
+        t: 'page',
+        time: Date.now(),
+        path,
+        frame: frameOf(request),
+        status,
+        siteCsp: through && flags?.includes('s') === true,
+        metaCsp: through && flags?.includes('m') === true,
+        nonces: through ? nonces : [],
+      });
+    }
+    if (through || empty.includes(status) || policy === null) {
       return;
     }
-    const reason = request.redirectedFrom()
-      ? 'reached through a redirect'
-      : 'not answered by the hook';
-    visitUnapplied(pagePath(url), frameOf(request), reason);
+    const type = String(headers['content-type'] ?? '');
+    const runs =
+      navigation ||
+      request.resourceType() === 'document' ||
+      /html|svg|xml/iu.test(type) ||
+      (/javascript/iu.test(type) && request.resourceType() !== 'script');
+    if (runs) {
+      visitUnapplied(
+        path,
+        navigation ? frameOf(request) : 'frame',
+        'not answered through cspprove',
+      );
+    }
   }
 
   function visitUnapplied(path: string, frame: 'main' | 'frame', reason: string): void {
@@ -623,31 +350,18 @@ function install(options: Settings): void {
       });
       await context.addInitScript(sharing);
     }
-    await context.route((url: URL) => url.origin === siteOrigin, serve);
-    watch(context);
     const look = (page: Page) => {
-      watch(page);
       if (engine === 'webkit') {
         page.on('worker', () =>
           unseen('a worker was started: webkit does not report what a worker refuses'),
         );
-      }
-      if (typeof page.goto === 'function') {
-        const goto = page.goto.bind(page);
-        page.goto = async (url, given) => {
-          const response = await goto(url, given);
-          await settle(page);
-          return response;
-        };
       }
     };
     for (const page of context.pages()) {
       look(page);
     }
     context.on('page', look);
-    context.on('response', (value) => {
-      applied(value).catch(() => undefined);
-    });
+    context.on('response', applied);
     const close = context.close.bind(context);
     context.close = async (closing?: unknown) => {
       await flush(context);
@@ -656,20 +370,67 @@ function install(options: Settings): void {
     write({ t: 'context', time: Date.now(), engine, overrides });
   }
 
-  /** The options of a context with the policy switched on, whatever the script asked for. */
+  /**
+   * What the test runner adds to a context from the config and from `test.use` only arrives inside
+   * Playwright. It is asked for first, so that it is seen before it is overruled.
+   */
+  async function asked(
+    owner: object,
+    given: Record<string, unknown> | undefined,
+  ): Promise<Record<string, unknown>> {
+    const merged = { ...given };
+    const runner: unknown = Reflect.get(owner, '_instrumentation');
+    const add: unknown =
+      typeof runner === 'object' && runner !== null
+        ? Reflect.get(runner, 'runBeforeCreateBrowserContext')
+        : undefined;
+    if (typeof add === 'function') {
+      await Reflect.apply(add, runner, [merged]);
+    }
+    return merged;
+  }
+
+  /**
+   * The options of a context with the policy switched on, whatever the script asked for: the context
+   * goes through the forwarding server of this run, which stands for the whole network of the site.
+   */
   function enforce(
     given: Record<string, unknown> | undefined,
   ): [Record<string, unknown>, string[]] {
     const overrides = given?.['bypassCSP'] === true ? ['bypassCSP'] : [];
-    return [{ ...given, bypassCSP: false, serviceWorkers: 'block' }, overrides];
+    const set = object(given?.['proxy'])?.['server'];
+    if (given?.['proxy'] !== undefined && set !== options.proxy.server) {
+      write({ t: 'unhooked', time: Date.now(), how: 'a proxy of its own' });
+    }
+    if (given?.['clientCertificates'] !== undefined) {
+      write({ t: 'unhooked', time: Date.now(), how: 'client certificates' });
+    }
+    const lax =
+      set === options.proxy.server
+        ? object(given?.['proxy'])?.['username'] === 'lax'
+        : given?.['ignoreHTTPSErrors'] === true;
+    return [
+      {
+        ...given,
+        bypassCSP: false,
+        serviceWorkers: 'block',
+        proxy: { ...options.proxy, username: lax ? 'lax' : 'strict' },
+        ...(options.spki === null ? {} : { ignoreHTTPSErrors: true }),
+      },
+      overrides,
+    ];
   }
 
   /**
-   * A page that the hook answers has no network address, so Chromium takes it for a public page and
-   * refuses its requests to a site on this machine. Sound is off, as in every test run here.
+   * Behind a forwarding server Chromium may take a page for a public one and refuse its requests to
+   * a site on this machine. The certificate of the run is trusted by its key, which also covers the
+   * scripts of workers. Sound is off, as in every test run here.
    */
   function launching(engine: string, given: unknown): Record<string, unknown> {
     const base = object(given) ?? {};
+    if (base['proxy'] !== undefined) {
+      write({ t: 'unhooked', time: Date.now(), how: 'a proxy of its own' });
+    }
     if (engine !== 'chromium') {
       return base;
     }
@@ -684,6 +445,7 @@ function install(options: Settings): void {
       args: [
         ...args.filter((arg) => arg !== own),
         `${prefix}${features}LocalNetworkAccessChecks`,
+        ...(options.spki === null ? [] : [`--ignore-certificate-errors-spki-list=${options.spki}`]),
         '--mute-audio',
       ],
     };
@@ -698,13 +460,13 @@ function install(options: Settings): void {
       const newPage = browser.newPage.bind(browser);
       const close = browser.close.bind(browser);
       browser.newContext = async (given) => {
-        const [changed, overrides] = enforce(given);
+        const [changed, overrides] = enforce(await asked(browser, given));
         const context = await newContext(changed);
         await instrument(context, engine, overrides);
         return context;
       };
       browser.newPage = async (given) => {
-        const [changed, overrides] = enforce(given);
+        const [changed, overrides] = enforce(await asked(browser, given));
         const page = await newPage(changed);
         await instrument(page.context(), engine, overrides);
         return page;
@@ -717,7 +479,7 @@ function install(options: Settings): void {
     };
     const persistent = type.launchPersistentContext.bind(type);
     type.launchPersistentContext = async (directory, given) => {
-      const [changed, overrides] = enforce(given);
+      const [changed, overrides] = enforce(await asked(type, given));
       const context = await persistent(directory, launching(engine, changed));
       await instrument(context, engine, overrides);
       return context;

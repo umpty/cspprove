@@ -27,6 +27,9 @@ export type Event =
 
 export const canaryPath = '/__cspprove/canary';
 export const canaryPolicy = "default-src 'none'";
+/** Headers that the forwarding server adds to every answer of the site, and the hook reads. */
+export const markHeader = 'x-cspprove';
+export const noncesHeader = 'x-cspprove-nonces';
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

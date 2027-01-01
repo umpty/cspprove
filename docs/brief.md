@@ -34,7 +34,7 @@ Run on one small site made for the purpose (7 pages, four origins on 127.0.0.1 a
 
 ## Stack
 
-TypeScript on Node ([stack.md](https://github.com/umpty/handbook/blob/main/stack.md), step 2): the scripts are Playwright scripts, and Playwright is a Node library first. cspprove has one dependency that ships, the evaluator of Google (Apache-2.0), which has no dependencies of its own. Playwright itself is the one of the project that is tested: its version decides which browsers run. A hook is loaded into the process of the scripts and uses the public API only (`launch`, `newContext`, `route`, `addInitScript`, `exposeBinding`). Python and Rust were ruled out because the scripts cannot be run from them.
+TypeScript on Node ([stack.md](https://github.com/umpty/handbook/blob/main/stack.md), step 2): the scripts are Playwright scripts, and Playwright is a Node library first. cspprove has one dependency that ships, the evaluator of Google (Apache-2.0), which has no dependencies of its own. Playwright itself is the one of the project that is tested: its version decides which browsers run. A hook is loaded into the process of the scripts and wraps `launch`, `newContext`, `newPage` and `launchPersistentContext`. The policy is put on by a forwarding server that each context has as its proxy. Python and Rust were ruled out because the scripts cannot be run from them.
 
 ## Scope
 
@@ -63,26 +63,40 @@ As the template: `npm install --global --allow-remote=root` from the release, an
 
 ## How a document or script comes in without the policy
 
-Every way found, and what covers it in each browser. `answered` means the hook put the policy on the answer, `reported` means that the browser reports its refusals to the listener of cspprove, `not proven` means that the run says so. The test column names a test that fails when the cell stops being true: `test/table.test.ts` reads this table, requires each name to be a test, and requires every cell to be one of the three words.
+The policy is put on every answer of the site by a forwarding server that the browser has as its proxy, so the cover does not depend on who asks. `reported`: the policy is there and what it refuses is listed. `not proven`: the run says so. `does not run`: the browser does not start it, with or without the policy.
 
-| Way in | Chromium | Firefox | WebKit | Test |
-|---|---|---|---|---|
-| top page of the site | answered | answered | answered | a policy that lets every script pass |
-| frame of the site | answered | answered | answered | a refusal on redirframe |
-| page after a redirect | answered | answered | answered | a refusal on form |
-| new tab, popup | answered | answered | answered | a link that opens a new tab works |
-| site page in object or embed | answered | not proven | answered | a refusal on obj |
-| frame that a script writes, page rewritten, events stopped | reported | reported | reported | a refusal on written |
-| frame of srcdoc, blob or data | reported | reported | reported | a frame with its own document is looked at |
-| script of a dedicated worker, same site | answered | answered | answered | a worker with a script of the site |
-| shared worker or worker from a blob | reported | reported | not proven | a shared worker from a blob |
-| script of the site that redirects | answered | answered | answered | a script of the site that redirects to another origin |
-| page the hook did not answer (route of the script, cleared routes) | not proven | not proven | not proven | a script that clears the routes is not proven |
-| browser started elsewhere (connect) | not proven | not proven | not proven | a script that answers a page of the site by itself |
-| redirect that repeats the request (307, 308) | not proven | not proven | not proven | a redirect that repeats the request is not proven |
-| page too large to take a meta policy out of | not proven | not proven | not proven | an empty answer is no page that is too large |
-| frame that may not be framed (`frame-ancestors`) | reported | reported | reported | a frame that may not be framed |
-| service workers | blocked | blocked | blocked | the browsers one after the other |
+| Way in | Chromium | Firefox | WebKit |
+|---|---|---|---|
+| page of the site | reported | reported | reported |
+| frame of the site | reported | reported | reported |
+| redirect within the site | reported | reported | reported |
+| away to another origin and back by a redirect | reported | reported | reported |
+| new tab | reported | reported | reported |
+| page loaded ahead and then opened | reported | reported | reported |
+| site page in `object` | reported | reported | reported |
+| site page in `embed` | reported | reported | reported |
+| frame that a script writes | reported | reported | reported |
+| frame of `srcdoc` | reported | reported | reported |
+| frame of a blob | reported | reported | reported |
+| worker | reported | reported | not proven |
+| worker started by a worker | reported | reported | not proven |
+| worker from a blob | reported | reported | not proven |
+| `importScripts` in a worker | reported | reported | not proven |
+| shared worker | reported | reported | not proven |
+| shared worker whose script is redirected | does not run | reported | not proven |
+| module loaded by `import` | reported | reported | reported |
+| script redirected to another origin | reported | reported | reported |
+| page with a policy of its own in a meta element | reported | reported | reported |
+| service worker | does not run | does not run | does not run |
+| route of the script that lets the page through | reported | reported | reported |
+| route of the script that hands on the answer of the site | reported | reported | reported |
+| routes cleared by the script | reported | reported | reported |
+| page that a route of the script answers | not proven | not proven | not proven |
+| browser started elsewhere (`connect`) | not proven | not proven | not proven |
+| context with a proxy of its own | not proven | not proven | not proven |
+| https: page of the site | reported | reported | not proven on macOS, reported on Linux |
+| https: frame of the site | reported | reported | not proven on macOS, reported on Linux |
+| https: worker | reported | reported | not proven |
 
 ## Budgets
 
@@ -101,19 +115,20 @@ Every way found, and what covers it in each browser. `answered` means the hook p
 | The policy file | At most 64 KiB, one policy, no control or invisible characters, no report-only |
 | `--pages`, `--config` | At most 1 MiB. A page of another origin is refused |
 | The scripts | Run as code with your rights, as `playwright test` does. They are yours. The browser that they start gets the policy, whatever the script asks for |
-| Responses of the site | Read for a meta policy, which is taken out, and for nonces (the first 256 KiB). A page that announces more than 64 MiB is not served. One that does not announce its length is read whole (issue open). Refusals are written once per page, address and directive, at most 2000 per process, page loads at most 20000, and the rest is said and makes the run unproven |
+| Responses of the site | Read for a meta policy, which is taken out, and for nonces (the first 256 KiB). A page of more than 16 MiB is passed on as it comes, and the run is not proven. Refusals are written once per page, address and directive, at most 2000 per process, page loads at most 20000, and the rest is said and makes the run unproven |
 | Playwright's report and the events file | Parsed into typed values. A file that is too large or missing is a run that did not finish, never an empty result |
-| Reports of the browsers | The listener is on 127.0.0.1 only, takes at most 64 KiB a report and 2000 reports a run, and reads the address of a page and what was refused, cleaned like all addresses |
+| Reports of the browsers | Taken by the forwarding server, at most 64 KiB a report and 2000 reports a run, and only the address of a page and what was refused are read, cleaned like all addresses |
+| The forwarding server | Listens on 127.0.0.1 only, and answers only a request with the password of the run, made anew each time. Answers of the site are changed, everything else goes through. The certificate for an https site is made for the run, and its private key stays in memory |
 | Output | Addresses lose user, query and fragment. Long mixed path segments become `:id`. Cookies and tokens in messages are hidden. Control and invisible characters are written out. All of it goes through one module |
 
 What it does not defend against: scripts that act on a site. It does what they do, so against a site that is not a test site it needs `--production`.
 
 ## Deviations
 
-- A redirect of the site is answered with a page that sends the browser on to the same address, in both runs and every browser, because Playwright does not hand the request after a redirect to a route and WebKit cannot answer a redirect. `page.goto` is wrapped so that it returns when the last page is there. A 307 or 308 repeats the request as a GET: not proven.
+- The policy is put on by a forwarding server that the browser has as its proxy, not by `context.route` of Playwright. A route is not handed every request: not the one after a redirect, not in every browser a worker, a page loaded ahead or `object`, so each of those was a way in without the policy. The browser keeps the origin of the site, which a server in front of the site under an address of its own could not do: cookies, redirects and sign-in at another origin would break.
 - Linux and macOS only, so `.github/platforms` has no Windows. The runner of the scripts is stopped by its process group, which Windows does not have, and the tests use `pgrep`, links and file modes. A later slice can bring it.
 - `run` does not stop and resume: a run is short, and its parts (without, with, canary) are fast. A run that is stopped by a signal leaves nothing behind. After `kill -9` the temporary folder and the browser profiles stay, and the browsers go on until the scripts end: the time limit lives in the process that was killed.
-- No rate limit or user agent of its own: it sends no requests itself. The browser sends what the scripts make it send, and the hook only changes the answers.
+- No rate limit or user agent of its own: the forwarding server sends only what the browser asks for, and changes the answers of the site.
 - The audit trail is the report: pages, refusals and scripts per browser, and nothing about single requests.
 
 ## Done

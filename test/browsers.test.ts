@@ -4,6 +4,7 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fixtures, type Harness, harness, type Stop } from './harness.ts';
+import './ways.ts';
 
 const every = process.env['CI'] === undefined ? ['chromium'] : ['chromium', 'firefox', 'webkit'];
 const slow = { timeout: 1_800_000 };
@@ -350,7 +351,7 @@ test(
     assert.equal(answers.status, 3, answers.stdout);
     assert.match(
       answers.stdout,
-      /a script answered a page of the site by itself with a route, and that page carries no policy/,
+      /\/checkout was not answered through cspprove, so it carries no policy/,
     );
     const mocks = await run(
       [
@@ -365,7 +366,7 @@ test(
       good,
     );
     assert.equal(mocks.status, 0, mocks.stdout);
-    assert.doesNotMatch(mocks.stdout, /by itself with a route/);
+    assert.doesNotMatch(mocks.stdout, /not answered through/);
   },
 );
 
@@ -497,17 +498,6 @@ test(
   },
 );
 
-test(
-  'a link that opens a new tab works, and the page of the tab is under the policy',
-  slow,
-  async () => {
-    const result = await run(named('popup'), own);
-    assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/landed\.png {2}on \/landed/);
-    assert.doesNotMatch(result.stdout, /without the policy/);
-  },
-);
-
 test('a site that only reports does not hide what the policy refuses', slow, async () => {
   const result = await run(named('readonly'), own);
   assert.equal(result.status, 1, result.stdout);
@@ -536,10 +526,10 @@ test(
   },
 );
 
-test('a script that clears the routes is not proven', slow, async () => {
+test('a script that clears the routes does not take the policy away', slow, async () => {
   const result = await run(named('unroute'), own);
-  assert.equal(result.status, 3, result.stdout);
-  assert.doesNotMatch(result.stdout, /^holds for/m);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/img\.png {2}on \/img/);
 });
 
 test(
@@ -583,15 +573,8 @@ const eachSeen = (out: string, source: string, engines: string[]) => {
 for (const one of [
   { name: 'form', source: '\\/in\\.png {2}on \\/in', engines: every },
   { name: 'redirframe', source: '\\/landed\\.png {2}on \\/landed', engines: every },
-  {
-    name: 'written',
-    source: '\\/written\\.png {2}on (\\/written|about:)',
-    engines: every,
-    apart: true,
-  },
   { name: 'rewrite', source: '\\/rewrite\\.png {2}on \\/rewrite', engines: every },
   { name: 'stops', source: '\\/stops\\.png {2}on \\/stops', engines: every },
-  { name: 'obj', source: '\\/landed\\.png {2}on \\/landed', engines: unless('firefox') },
 ]) {
   test(
     `a refusal on ${one.name} is found in every browser that can, and the script does not fail`,
@@ -599,14 +582,7 @@ for (const one of [
     async () => {
       const result = await run(named(one.name), own);
       assert.equal(result.status, 1, result.stdout);
-      if (one.apart) eachSeen(result.stdout, one.source, one.engines);
-      else assert.match(result.stdout, found(one.source, one.engines));
-      if (one.name === 'obj' && every.includes('firefox')) {
-        assert.match(
-          result.stdout,
-          /firefox: \/landed was in (object|embed) and not answered by the hook/,
-        );
-      }
+      assert.match(result.stdout, found(one.source, one.engines));
       assert.doesNotMatch(result.stdout, /fails under the policy|without the policy/);
       assert.doesNotMatch(result.stdout, /reached through a redirect/);
     },
@@ -645,15 +621,6 @@ test(
     assert.match(result.stdout, /without policy 1 of 1 pass {3}with policy 1 of 1 pass/);
   },
 );
-
-test('a worker with a script of the site is under the policy too', slow, async () => {
-  const result = await run(named('workerurl'), own);
-  assert.notEqual(result.status, 0, result.stdout);
-  assert.doesNotMatch(result.stdout, /^holds for/m);
-  if (every.includes('chromium')) {
-    assert.match(result.stdout, /wscript\.json/);
-  }
-});
 
 test(
   'a script of the site that redirects to another origin is found in every browser',

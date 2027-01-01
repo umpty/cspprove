@@ -2,10 +2,10 @@ import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { makeCertificate } from './certificate.ts';
 import { EngineError, type EngineRun, locate, runEngine } from './engine.ts';
 import { checkSite, SiteError } from './guard.ts';
 import { assess } from './lint.ts';
-import { Listener } from './listener.ts';
 import { help, type Options, parse, readSmallFile, UsageError, usageLines } from './options.ts';
 import {
   forTest,
@@ -170,9 +170,7 @@ async function prove(options: Options, world: World): Promise<number> {
     }
   };
   const test = forTest(policy);
-  const listener = new Listener();
-  await listener.start();
-  world.cleanup.add(() => listener.stop());
+  const certificate = site.origin.startsWith('https:') ? makeCertificate() : undefined;
   const common = {
     site: site.origin,
     scripts,
@@ -180,7 +178,7 @@ async function prove(options: Options, world: World): Promise<number> {
     directory,
     seconds: options.seconds,
     stopAtRefusal: false,
-    listener,
+    certificate,
   };
   const without: EngineRun[] = [];
   const enforced: EngineRun[] = [];

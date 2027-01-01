@@ -97,16 +97,18 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
       );
       continue;
     }
-    if (run.canary === 'failed') {
+    if (!run.events.some((event) => event.t === 'context')) {
       result.notProven.push(
-        `${run.engine} did not enforce the canary policy, so nothing is proven there`,
+        `${run.engine}: no script started a browser through Playwright, so no policy was applied`,
       );
       result.counts.push({ engine: run.engine, without: undefined, with: undefined });
       continue;
     }
-    if (!run.events.some((event) => event.t === 'context')) {
+    if (run.canary === 'failed') {
       result.notProven.push(
-        `${run.engine}: no script started a browser through Playwright, so no policy was applied`,
+        run.bypassed
+          ? `${run.engine} sent its requests for the site around cspprove, so no policy was applied there (WebKit on macOS does this for https on this machine)`
+          : `${run.engine} did not enforce the canary policy, so nothing is proven there`,
       );
       result.counts.push({ engine: run.engine, without: undefined, with: undefined });
       continue;
@@ -218,10 +220,15 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
           `${run.engine}: more ${event.what === 'pages' ? 'page loads' : 'different refusals'} than are kept in one process, the rest was not looked at`,
         );
       } else if (event.t === 'unhooked') {
+        const own: Record<string, string> = {
+          'a proxy of its own':
+            'a script set a proxy of its own, which the run replaces, so the site is not reached as the script means it',
+          'client certificates':
+            'a script uses client certificates, which Playwright sends past the forwarding server, where no policy is applied',
+        };
         const text =
-          event.how === 'a route of the script'
-            ? 'a script answered a page of the site by itself with a route, and that page carries no policy'
-            : `a script used ${event.how}, a browser started elsewhere, where no policy was applied`;
+          own[event.how] ??
+          `a script used ${event.how}, a browser started elsewhere, where no policy was applied`;
         if (!result.notProven.includes(`${run.engine}: ${text}`)) {
           result.notProven.push(`${run.engine}: ${text}`);
         }

@@ -12,8 +12,9 @@ import {
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { Certificate } from './certificate.ts';
 import { canaryPath, type Event, readEvent } from './events.ts';
-import type { Listener, Told } from './listener.ts';
+import { Forwarder, type Told } from './proxy.ts';
 import { firstLine, plain } from './redact.ts';
 
 export type Status = 'passed' | 'failed' | 'skipped' | 'timedOut' | 'interrupted';
@@ -39,6 +40,8 @@ export interface EngineRun {
   refusedEarly: boolean;
   /** The browser sent its report of the canary: false when it did not, nothing when there was no canary. */
   reportsHeard: boolean | undefined;
+  /** The browser did not send its requests for the site through the forwarding server. */
+  bypassed?: boolean;
 }
 
 export interface Plan {
@@ -50,8 +53,8 @@ export interface Plan {
   canary: boolean;
   directory: string;
   seconds: number;
-  /** Where browsers send their reports of refusals, when it is known. */
-  listener: Listener | undefined;
+  /** For a site on https, made once for all runs. */
+  certificate: Certificate | undefined;
   /** Stop at the first thing the policy refuses. For runs that only ask whether anything is refused. */
   stopAtRefusal: boolean;
 }
@@ -306,7 +309,7 @@ function tail(chunks: string[]): string {
 }
 
 /** What the browsers reported that the pages did not tell, as events like the others. */
-function unheard(own: Event[], told: Told[]): Event[] {
+function unheard(own: Event[], told: readonly Told[]): Event[] {
   return told
     .filter(
       (one) =>
@@ -363,26 +366,30 @@ export async function runEngine(plan: Plan): Promise<EngineRun> {
   writeFileSync(join(canaryDirectory, 'canary.spec.mjs'), canarySpec);
   mkdirSync(join(canaryDirectory, 'node_modules'));
   symlinkSync(dirname(dirname(cli)), join(canaryDirectory, 'node_modules', '@playwright'), 'dir');
-  const id = `${plan.engine}-${process.hrtime.bigint()}`;
-  const reportUri = plan.listener?.open(id);
   const events = join(work, 'events.jsonl');
   const report = join(work, 'report.json');
   const hook = join(work, 'hook.json');
   const configPath = join(work, 'playwright.config.mjs');
   writeFileSync(events, '', { mode: 0o600 });
+  const forwarder = new Forwarder({
+    site: plan.site,
+    policy: plan.policy,
+    canary: plan.canary,
+    certificate: plan.certificate,
+  });
+  const { server, password } = await forwarder.start();
   writeFileSync(
     hook,
     JSON.stringify({
       site: plan.site,
-      policy:
-        plan.policy === null || reportUri === undefined
-          ? plan.policy
-          : `${plan.policy}; report-uri ${reportUri}`,
-      reportUri: reportUri ?? null,
+      policy: forwarder.expected,
       events,
       resolveFrom: statSync(plan.scripts).isDirectory() ? join(plan.scripts, 'x.js') : plan.scripts,
-      canary: plan.canary,
+      proxy: { server, password },
+      mark: forwarder.mark,
+      spki: plan.certificate?.spki ?? null,
     }),
+    { mode: 0o600 },
   );
   writeFileSync(configPath, wrapper(plan, canaryDirectory, report, join(work, 'output')));
   const options = [process.env['NODE_OPTIONS'], `--import=${hookUrl()}`].filter(Boolean).join(' ');
@@ -417,7 +424,10 @@ export async function runEngine(plan: Plan): Promise<EngineRun> {
   const progress = { offset: 0, carry: '' };
   const watcher = plan.stopAtRefusal
     ? setInterval(() => {
-        if (!early && refusalSince(events, progress)) {
+        const told = forwarder.reports.some(
+          (one) => one.path !== canaryPath && one.disposition === 'enforce',
+        );
+        if (!early && (told || refusalSince(events, progress))) {
           early = true;
           stop(child);
         }
@@ -431,6 +441,7 @@ export async function runEngine(plan: Plan): Promise<EngineRun> {
   clearTimeout(timer);
   clearInterval(watcher);
   running.delete(child);
+  await forwarder.stop();
 
   const text = readLimited(report, reportLimit);
   let parsed: unknown;
@@ -445,13 +456,22 @@ export async function runEngine(plan: Plan): Promise<EngineRun> {
   const kept = readLimited(events, eventsLimit);
   const lines = (kept ?? '').split('\n');
   const own = lines.map(readEvent).filter((event): event is Event => event !== undefined);
-  const told = plan.listener?.take(id) ?? [];
-  const seen = [...own, ...unheard(own, told)];
-  const reportsHeard =
-    plan.canary && plan.listener !== undefined
-      ? told.some((one) => one.path === canaryPath)
-      : undefined;
-  const base = { engine: plan.engine, events: seen, refusedEarly: early, reportsHeard };
+  const told = forwarder.reports;
+  const time = Date.now();
+  const seen: Event[] = [
+    ...own,
+    ...unheard(own, told),
+    ...forwarder.problems.map((what) => ({ t: 'unseen' as const, time, what })),
+    ...(forwarder.overflow ? [{ t: 'overflow' as const, time, what: 'violations' as const }] : []),
+  ];
+  const reportsHeard = plan.canary ? told.some((one) => one.path === canaryPath) : undefined;
+  const base = {
+    engine: plan.engine,
+    events: seen,
+    refusedEarly: early,
+    reportsHeard,
+    bypassed: plan.canary && !forwarder.canaryAsked,
+  };
   if (early) {
     return { ...base, problem: undefined, scripts: [], canary: 'none' };
   }

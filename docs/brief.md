@@ -94,8 +94,8 @@ The policy is put on every answer of the site by a forwarding server that the br
 | page that a route of the script answers | not proven | not proven | not proven |
 | browser started elsewhere (`connect`) | not proven | not proven | not proven |
 | context with a proxy of its own | not proven | not proven | not proven |
-| https: page of the site | reported | reported | not proven on macOS, reported on Linux |
-| https: frame of the site | reported | reported | not proven on macOS, reported on Linux |
+| https: page of the site | reported | reported | not proven |
+| https: frame of the site | reported | reported | not proven |
 | https: worker | reported | reported | not proven |
 
 ## Budgets

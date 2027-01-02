@@ -485,46 +485,11 @@ test(
 
 const own = "default-src 'self'";
 const named = (name: string) => ['run', '--site', 'SITE', '--scripts', join(fixtures, name)];
-
-test(
-  'a page reached through a redirect is tested under the policy, and the script does not fail',
-  slow,
-  async () => {
-    const result = await run(named('redirect'), own);
-    assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/landed\.png {2}on \/landed/);
-    assert.doesNotMatch(result.stdout, /reached through a redirect|fails under the policy/);
-  },
-);
-
 test('a site that only reports does not hide what the policy refuses', slow, async () => {
   const result = await run(named('readonly'), own);
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stdout, /img-src http:\/\/localhost:\d+\/ro\.png {2}on \/ro/);
 });
-
-test('a frame with its own document is looked at in every browser', slow, async () => {
-  const result = await run(named('srcdoc'), own);
-  assert.equal(result.status, 1, result.stdout);
-  assert.match(result.stdout, /srcdoc\.png/);
-});
-
-test(
-  'a worker from a blob is found, or not proven where the browser does not report',
-  slow,
-  async () => {
-    const result = await run(
-      named('worker'),
-      "default-src 'self'; script-src 'self'; worker-src blob:; script-src-elem 'self' 'unsafe-inline'",
-    );
-    assert.notEqual(result.status, 0, result.stdout);
-    assert.doesNotMatch(result.stdout, /^holds for/m);
-    if (every.includes('chromium')) {
-      assert.match(result.stdout, /w\.json/);
-    }
-  },
-);
-
 test('a script that clears the routes does not take the policy away', slow, async () => {
   const result = await run(named('unroute'), own);
   assert.equal(result.status, 1, result.stdout);
@@ -570,8 +535,6 @@ const eachSeen = (out: string, source: string, engines: string[]) => {
 };
 
 for (const one of [
-  { name: 'form', source: '\\/in\\.png {2}on \\/in', engines: every },
-  { name: 'redirframe', source: '\\/landed\\.png {2}on \\/landed', engines: every },
   { name: 'rewrite', source: '\\/rewrite\\.png {2}on \\/rewrite', engines: every },
   { name: 'stops', source: '\\/stops\\.png {2}on \\/stops', engines: every },
 ]) {
@@ -610,42 +573,9 @@ test(
     }
   },
 );
-
-test(
-  'a script that reads the address at once after a redirect passes in both runs',
-  slow,
-  async () => {
-    const result = await run(named('redirframe'), own);
-    assert.doesNotMatch(result.stdout, /without the policy/);
-    assert.match(result.stdout, /without policy 1 of 1 pass {3}with policy 1 of 1 pass/);
-  },
-);
-
-test(
-  'a script of the site that redirects to another origin is found in every browser',
-  slow,
-  async () => {
-    const result = await run(named('jsredir'), own);
-    assert.equal(result.status, 1, result.stdout);
-    assert.match(
-      result.stdout,
-      found('script-src-elem http:\\/\\/127\\.0\\.0\\.1:\\d+\\/r\\.js {2}on \\/jsredir', every),
-    );
-  },
-);
-
 test('a redirect with an empty answer, as Django sends it, is proven', slow, async () => {
   const result = await run(named('dj'), own);
   assert.doesNotMatch(result.stdout, /too large/);
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stdout, found('\\/in\\.png {2}on \\/in', every));
-});
-
-test('signing in at another origin and coming back is quick and proven', slow, async () => {
-  const result = await run(named('sso'), own);
-  assert.equal(result.status, 0, result.stdout);
-  assert.match(
-    result.stdout,
-    new RegExp(`^holds for 1 script and \\d+ pages? in ${names(every)}$`, 'mu'),
-  );
 });

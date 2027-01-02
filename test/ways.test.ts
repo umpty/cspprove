@@ -79,11 +79,8 @@ test('the table of the brief has the rows that are tried here, and no other', ()
   );
 });
 
-/** What a cell says of one browser. On Linux WebKit goes through the forwarding server on https too. */
 function cellOf(row: string, engine: string): string {
-  const cell = table.get(row)?.[every.indexOf(engine)] ?? '';
-  const both = /^(.+) on macOS, (.+) on Linux$/u.exec(cell);
-  return (process.platform === 'darwin' ? both?.[1] : both?.[2]) ?? cell;
+  return table.get(row)?.[every.indexOf(engine)] ?? '';
 }
 
 interface Came {

@@ -107,7 +107,7 @@ export function judge(without: EngineRun[], enforced: EngineRun[]): Judgement {
     if (run.canary === 'failed') {
       result.notProven.push(
         run.bypassed
-          ? `${run.engine} sent its requests for the site around cspprove, so no policy was applied there (WebKit on macOS does this for https on this machine)`
+          ? `${run.engine} sent its requests for the site around cspprove, so no policy was applied there (WebKit does this for https on this machine)`
           : `${run.engine} did not enforce the canary policy, so nothing is proven there`,
       );
       result.counts.push({ engine: run.engine, without: undefined, with: undefined });

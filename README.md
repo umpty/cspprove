@@ -106,7 +106,7 @@ reads the policy with the evaluator of Google and the rules of this program, and
 - The policy that the browser gets has `report-uri` to a path of your site that the forwarding server answers itself, so a report never reaches the site. What arrives there is counted next to what the pages tell, so that a refusal in a frame that a script writes, in a page that is rewritten, in a page that stops the events, in a frame that may not be framed (`frame-ancestors`) and in a worker (Chromium and Firefox) is found. A browser whose canary report does not arrive is not proven.
 - What stays not proven:
   - a worker in WebKit, of any kind: the policy is on it, but WebKit does not report what a worker refuses;
-  - an https site on a loopback address in WebKit on macOS, which goes around the proxy. A test site under a name does not have this;
+  - an https site on a loopback address in WebKit, which goes around the proxy. A site under a name does not have this;
   - a browser started with `connect` or `connectOverCDP`, a context with a proxy of its own or with client certificates;
   - `sandbox` in the policy;
   - a page that is too large (16 MiB) or packed in an unknown way to take a meta policy out of;

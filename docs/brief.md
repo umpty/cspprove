@@ -92,11 +92,12 @@ The policy is put on every answer of the site by a forwarding server that the br
 | route of the script that hands on the answer of the site | reported | reported | reported |
 | routes cleared by the script | reported | reported | reported |
 | page that a route of the script answers | not proven | not proven | not proven |
+| worker script that a route of the script answers | not proven | not proven | not proven |
 | browser started elsewhere (`connect`) | not proven | not proven | not proven |
 | context with a proxy of its own | not proven | not proven | not proven |
-| https: page of the site | reported | reported | not proven |
-| https: frame of the site | reported | reported | not proven |
-| https: worker | reported | reported | not proven |
+| https on this machine: page of the site | reported | reported | not proven |
+| https on this machine: frame of the site | reported | reported | not proven |
+| https on this machine: worker | reported | reported | not proven |
 
 ## Budgets
 

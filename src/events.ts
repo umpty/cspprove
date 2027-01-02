@@ -27,6 +27,8 @@ export type Event =
 
 export const canaryPath = '/__cspprove/canary';
 export const canaryPolicy = "default-src 'none'";
+/** Where a browser sends its reports: a path of the site that the forwarding server answers itself. */
+export const reportPath = '/__cspprove/report';
 /** Headers that the forwarding server adds to every answer of the site, and the hook reads. */
 export const markHeader = 'x-cspprove';
 export const noncesHeader = 'x-cspprove-nonces';

@@ -37,11 +37,12 @@ const ways: [row: string, way: string, spec: string, secure?: 'https'][] = [
   ['route of the script that hands on the answer of the site', 'top', 'fetched'],
   ['routes cleared by the script', 'top', 'cleared'],
   ['page that a route of the script answers', 'top', 'fulfilled'],
+  ['worker script that a route of the script answers', 'worker', 'fulfilledworker'],
   ['browser started elsewhere (`connect`)', 'top', 'elsewhere'],
   ['context with a proxy of its own', 'top', 'proxied'],
-  ['https: page of the site', 'top', 'visit', 'https'],
-  ['https: frame of the site', 'frame', 'visit', 'https'],
-  ['https: worker', 'worker', 'visit', 'https'],
+  ['https on this machine: page of the site', 'top', 'visit', 'https'],
+  ['https on this machine: frame of the site', 'frame', 'visit', 'https'],
+  ['https on this machine: worker', 'worker', 'visit', 'https'],
 ];
 
 const table = new Map(
@@ -166,6 +167,9 @@ for (const engine of engines) {
       if (cell === 'not proven') {
         assert.ok(came.status === 3 || came.status === 1, seen);
         assert.ok(came.unproven.length > 0, seen);
+        if (spec === 'fulfilledworker') {
+          assert.match(came.unproven.join('\n'), /\/w\.js was not answered through cspprove/, seen);
+        }
       } else {
         assert.equal(cell, 'reported', seen);
         assert.deepEqual(came.unproven, [], seen);

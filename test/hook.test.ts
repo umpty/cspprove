@@ -100,28 +100,9 @@ function at(value: unknown, ...path: string[]): unknown {
   return found;
 }
 
-test('the hook answers a page with the policy and nothing else of the site', async () => {
-  const went = await go('drive');
-  const fulfilled = at(went.driven, 'calls', 'shop', '0', '1');
-  assert.equal(at(fulfilled, 'status'), 200);
-  const headers = at(fulfilled, 'headers');
-  assert.match(
-    String(at(headers, 'content-security-policy')),
-    new RegExp(`^${policy}; report-uri http://127\\.0\\.0\\.1:\\d+/r/chromium-`, 'u'),
-  );
-  assert.ok(
-    !/http-equiv/iu.test(String(at(fulfilled, 'body'))),
-    'the policy in the meta element is gone',
-  );
-  assert.equal(at(headers, 'content-length'), undefined);
-  assert.equal(at(headers, 'content-encoding'), undefined);
-  assert.equal(at(headers, 'set-cookie'), 'a=1');
-  assert.deepEqual(at(went.driven, 'calls', 'picture'), [['fallback']]);
-  assert.deepEqual(at(went.driven, 'calls', 'broken'), [['abort']]);
-  assert.deepEqual(at(went.driven, 'calls', 'huge'), [['abort']]);
-  assert.equal(at(went.driven, 'calls', 'frame', '0', '0'), 'fulfill');
-  const canary = at(went.driven, 'calls', 'canary', '0', '1', 'headers', 'content-security-policy');
-  assert.match(String(canary), /^default-src 'none'; report-uri http:\/\/127\.0\.0\.1:\d+\/r\//);
+const own = (value: unknown) => ({
+  server: at(value, 'proxy', 'server'),
+  username: at(value, 'proxy', 'username'),
 });
 
 test('chromium is started with the checks of local networks off and the sound off, next to what the script asked for', async () => {
@@ -133,18 +114,46 @@ test('chromium is started with the checks of local networks off and the sound of
   ]);
 });
 
-test('every context gets the policy and service workers blocked, whatever the script asked for', async () => {
+test('every context gets the forwarding server, and service workers blocked, whatever the script asked for', async () => {
   const went = await go('drive');
-  assert.deepEqual(at(went.driven, 'options'), {
-    bypassCSP: false,
-    locale: 'nl',
-    serviceWorkers: 'block',
-  });
-  assert.deepEqual(at(went.driven, 'persistent'), {
-    bypassCSP: false,
-    locale: 'fr',
-    serviceWorkers: 'block',
-  });
+  const options = at(went.driven, 'options');
+  assert.equal(at(options, 'bypassCSP'), false);
+  assert.equal(at(options, 'serviceWorkers'), 'block');
+  assert.equal(at(options, 'locale'), 'nl');
+  assert.equal(at(options, 'ignoreHTTPSErrors'), undefined);
+  assert.match(String(at(options, 'proxy', 'server')), /^http:\/\/127\.0\.0\.1:\d+$/u);
+  assert.equal(at(options, 'proxy', 'username'), 'strict');
+  assert.equal(at(went.driven, 'routes'), 0, 'no route of its own');
+  assert.equal(at(went.driven, 'persistent', 'locale'), 'fr');
+  assert.equal(at(went.driven, 'persistent', 'proxy', 'username'), 'lax');
+  assert.deepEqual(own(at(went.driven, 'second')), own(options));
+});
+
+test('what the config of the scripts adds to a context is seen before it is overruled', async () => {
+  const went = await go('drive');
+  assert.equal(at(went.driven, 'configured', 'proxy', 'username'), 'lax');
+  assert.equal(at(went.driven, 'again', 'proxy', 'username'), 'strict');
+});
+
+test('a proxy or client certificates of the script make the run not proven', async () => {
+  const went = await go('drive');
+  assert.match(went.out, /a script set a proxy of its own, which the run replaces/);
+  assert.match(went.out, /a script uses client certificates/);
+});
+
+test('an answer of the site that did not come through with the policy is not proven', async () => {
+  const went = await go('drive');
+  for (const path of ['/own-route', '/other-policy', '/in-object', '/mock-worker\\.js']) {
+    assert.match(
+      went.out,
+      new RegExp(`chromium: ${path} was not answered through cspprove, so it carries no policy`),
+    );
+  }
+  assert.doesNotMatch(
+    went.out,
+    /\/(shop|redir|ask|popup|mock-data|mock\.js|a\.png|page|uuid|x) was not/,
+  );
+  assert.doesNotMatch(went.out, /elsewhere\.example/);
 });
 
 test('what the run says about pages, refusals and the hook of the scripts', async () => {
@@ -156,10 +165,6 @@ test('what the run says about pages, refusals and the hook of the scripts', asyn
   assert.match(went.out, /script-src-elem inline {2}on \/shop {2}chromium/);
   assert.match(went.out, /script-src eval {2}on about: {2}chromium/);
   assert.doesNotMatch(went.out, /third\.example/);
-  assert.match(
-    went.out,
-    /a script answered a page of the site by itself with a route, and that page carries no policy/,
-  );
   assert.match(went.out, /a script used connect, a browser started elsewhere/);
   assert.match(went.out, /a script used connectOverCDP, a browser started elsewhere/);
   assert.match(went.out, /the nonce is the same in two loads of \/shop/);
@@ -280,52 +285,6 @@ test('a page of the list that no script visited is named in the files of the rep
   assert.match(result.out, /1 page in your list that no script visits/);
 });
 
-test('a page reached through a redirect, or not answered by the hook, is named as not proven', async () => {
-  const went = await go('drive');
-  assert.match(
-    went.out,
-    /chromium: \/landed was reached through a redirect, so it carries no policy/,
-  );
-  assert.match(
-    went.out,
-    /chromium: \/gone-by-unroute was not answered by the hook, so it carries no policy/,
-  );
-  assert.doesNotMatch(went.out, /elsewhere\.example/);
-  assert.doesNotMatch(went.out, /\/a\.png was/);
-  assert.doesNotMatch(went.out, /\/shop was (not|reached)/);
-});
-
-test('a redirect of the site is always answered with a page that sends the browser on, before anything is fulfilled', async () => {
-  const went = await go('drive');
-  for (const name of ['redirect', 'webkitRedirect', 'posted']) {
-    const calls = at(went.driven, 'calls', name);
-    assert.ok(Array.isArray(calls) && calls.length === 1, `${name}: one answer`);
-    const answer = at(calls, '0', '1');
-    assert.equal(at(answer, 'status'), 200);
-    assert.match(String(at(answer, 'body')), /http-equiv="refresh"/);
-    assert.equal(at(answer, 'headers', 'location'), undefined);
-    assert.match(
-      String(at(answer, 'headers', 'content-security-policy')),
-      new RegExp(`^${policy}`, 'u'),
-    );
-  }
-});
-
-test('a redirect that repeats the request is not proven', async () => {
-  const went = await go('drive');
-  assert.match(went.out, /chromium: \/redir3 answered 307: the request is made again as a GET/);
-});
-
-test('goto of a script waits for the page after the redirect', async () => {
-  const went = await go('drive');
-  assert.deepEqual(at(went.driven, 'waited'), ['landed']);
-});
-
-test('a tab that is opened has no frame to ask for, and still gets the policy', async () => {
-  const went = await go('drive');
-  assert.equal(at(went.driven, 'calls', 'popup', '0', '0'), 'fulfill');
-});
-
 test('a refusal of a document that is only called about is kept', async () => {
   const went = await go('drive');
   assert.match(went.out, /img-src http:\/\/x\.example\/s\.png {2}on about:/);
@@ -393,54 +352,4 @@ test('a policy with sandbox in it is not proven, because what it blocks is not s
   assert.equal(result.status, 3, result.out);
   assert.match(result.out, /sandbox is in the policy: what it blocks is not seen/);
   assert.doesNotMatch(result.out, /^holds for/m);
-});
-
-test('the script of a worker is answered with the policy, and a plain script is left alone', async () => {
-  const went = await go('drive');
-  const answer = at(went.driven, 'calls', 'worker', '0', '1');
-  assert.equal(at(went.driven, 'calls', 'worker', '0', '0'), 'fulfill');
-  assert.match(
-    String(at(answer, 'headers', 'content-security-policy')),
-    new RegExp(`^${policy}; report-uri`, 'u'),
-  );
-  assert.equal(at(went.driven, 'calls', 'plainScript', '0', '0'), 'fallback');
-  assert.match(
-    String(
-      at(went.driven, 'calls', 'chromiumWorker', '0', '1', 'headers', 'content-security-policy'),
-    ),
-    new RegExp(`^${policy}; report-uri`, 'u'),
-  );
-});
-
-test('a page that went on while it was answered is no failure, anything else is said', async () => {
-  const went = await go('drive');
-  assert.deepEqual(at(went.driven, 'calls', 'gone'), [['abort']]);
-  assert.match(went.out, /a page could not be answered by the hook \(something odd\)/);
-  assert.doesNotMatch(went.out, /disposed/);
-});
-
-test('a script of the site that redirects is handed on to the browser, and said', async () => {
-  const went = await go('drive');
-  assert.deepEqual(at(went.driven, 'calls', 'scriptRedirect'), [['continue']]);
-  assert.match(went.out, /\/js\/r\.js is a script of the site that redirects/);
-});
-
-test('an empty answer is no page that is too large, a large one is said', async () => {
-  const went = await go('drive');
-  assert.doesNotMatch(went.out, /\/login2 is too large/);
-  assert.match(went.out, /\/big is too large to take a policy in a meta element out of/);
-});
-
-test('a script that goes to another origin to sign in is not held up', async () => {
-  const went = await go('drive');
-  assert.equal(at(went.driven, 'leftAtOnce'), true);
-  assert.equal(at(went.driven, 'waitedAbroad'), undefined);
-});
-
-test('a page of the site in object or embed that the hook did not answer is not proven', async () => {
-  const went = await go('drive');
-  assert.match(
-    went.out,
-    /\/in-object was in object and not answered by the hook, so it carries no policy/,
-  );
 });

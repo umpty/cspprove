@@ -4,8 +4,6 @@
 
 Proves that a site still works under a content security policy, and which parts of the policy it can do without, by running your own Playwright scripts.
 
-Not released yet.
-
 ## Install and update
 
 ```sh

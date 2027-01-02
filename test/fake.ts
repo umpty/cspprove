@@ -129,6 +129,8 @@ async function drive() {
   respond(answer('/other-policy', { policy: "default-src *" }));
   respond(answer('/in-object', { type: 'other', navigation: false, unmarked: true }));
   respond(answer('/mock-worker.js', { type: 'other', navigation: false, unmarked: true, content: 'text/javascript' }));
+  respond(answer('/__cspprove/report', { type: 'other', navigation: false, status: 204, policy: '', content: '' }));
+  respond(answer('/mock-untyped', { type: 'script', navigation: false, unmarked: true, content: '' }));
   respond(answer('/mock-data', { type: 'fetch', navigation: false, unmarked: true, content: 'application/json' }));
   respond(answer('/mock.js', { type: 'script', navigation: false, unmarked: true, content: 'text/javascript' }));
   respond(answer('/a.png', { type: 'image', navigation: false, unmarked: true, content: 'image/png' }));

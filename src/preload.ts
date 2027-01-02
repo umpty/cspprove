@@ -1,6 +1,6 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { canaryPath, type Event, markHeader, noncesHeader } from './events.ts';
+import { canaryPath, type Event, markHeader, noncesHeader, reportPath } from './events.ts';
 import { cleanAddress, pagePath } from './redact.ts';
 
 interface Settings {
@@ -223,6 +223,22 @@ function install(options: Settings): void {
 
   /** Redirects carry no document, and 407 is the forwarding server asking for its password. */
   const empty = [301, 302, 303, 307, 308, 407];
+  /**
+   * What a page asks for as these is not run as a script of its own. Anything else may be: Chromium
+   * and Firefox ask for the script of a worker as a script, whatever its answer says it is.
+   */
+  const data = [
+    'image',
+    'font',
+    'stylesheet',
+    'media',
+    'fetch',
+    'xhr',
+    'eventsource',
+    'manifest',
+    'ping',
+    'texttrack',
+  ];
 
   /**
    * Every answer of the site that a browser got must show that it came through the forwarding server,
@@ -245,7 +261,8 @@ function install(options: Settings): void {
       address === null ||
       !['http:', 'https:'].includes(address.protocol) ||
       address.origin !== siteOrigin ||
-      address.pathname === canaryPath
+      address.pathname === canaryPath ||
+      address.pathname === reportPath
     ) {
       return;
     }
@@ -275,10 +292,7 @@ function install(options: Settings): void {
     }
     const type = String(headers['content-type'] ?? '');
     const runs =
-      navigation ||
-      request.resourceType() === 'document' ||
-      /html|svg|xml/iu.test(type) ||
-      (/javascript/iu.test(type) && request.resourceType() !== 'script');
+      navigation || !data.includes(request.resourceType()) || /html|svg|xml|script/iu.test(type);
     if (runs) {
       visitUnapplied(
         path,

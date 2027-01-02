@@ -13,7 +13,7 @@ import type { Duplex, Readable } from 'node:stream';
 import { TLSSocket, connect as tlsConnect } from 'node:tls';
 import { brotliDecompressSync, gunzipSync, inflateSync, zstdDecompressSync } from 'node:zlib';
 import type { Certificate } from './certificate.ts';
-import { canaryPath, canaryPolicy, markHeader, noncesHeader } from './events.ts';
+import { canaryPath, canaryPolicy, markHeader, noncesHeader, reportPath } from './events.ts';
 import { cleanAddress, pagePath } from './redact.ts';
 
 export interface Told {
@@ -85,7 +85,6 @@ export interface Plan {
   certificate: Certificate | undefined;
 }
 
-const reportPath = '/__cspprove/report';
 const metaPolicy =
   /<meta\b[^>]*\bhttp-equiv\s*=\s*["']?content-security-policy(?:-report-only)?["']?[^>]*>/giu;
 const hopHeaders = [

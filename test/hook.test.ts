@@ -143,7 +143,14 @@ test('a proxy or client certificates of the script make the run not proven', asy
 
 test('an answer of the site that did not come through with the policy is not proven', async () => {
   const went = await go('drive');
-  for (const path of ['/own-route', '/other-policy', '/in-object', '/mock-worker\\.js']) {
+  for (const path of [
+    '/own-route',
+    '/other-policy',
+    '/in-object',
+    '/mock-worker\\.js',
+    '/mock\\.js',
+    '/mock-untyped',
+  ]) {
     assert.match(
       went.out,
       new RegExp(`chromium: ${path} was not answered through cspprove, so it carries no policy`),
@@ -151,7 +158,7 @@ test('an answer of the site that did not come through with the policy is not pro
   }
   assert.doesNotMatch(
     went.out,
-    /\/(shop|redir|ask|popup|mock-data|mock\.js|a\.png|page|uuid|x) was not/,
+    /\/(shop|redir|ask|popup|mock-data|__cspprove\/report|a\.png|page|uuid|x) was not/,
   );
   assert.doesNotMatch(went.out, /elsewhere\.example/);
 });

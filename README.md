@@ -97,8 +97,8 @@ reads the policy with the evaluator of Google and the rules of this program, and
 - It runs `playwright test` of your project, in each browser alone, with one worker and no retries. A config (`--config`) keeps its `use`, timeouts, setup files and `testMatch`. Its projects and web server are not used: each browser is one project.
 - A hook is loaded into the process of the scripts and wraps `launch`, `newContext`, `newPage` and `launchPersistentContext`. Every context gets a proxy: a small forwarding server of cspprove on 127.0.0.1, with a password of its own for each run. The browser keeps the address of your site, so cookies, redirects and sign-in at another origin work as they do without it.
 - Every answer of the site gets your policy there, in place of the policy of the site, whoever asked for it: a page, a frame, `object` and `embed`, a worker, a worker of a worker, a page that is loaded ahead. Everything for other origins goes through as it is.
-- For a site on https the server makes a certificate for the run, which is kept in memory. Chromium is told to trust that one key. Firefox and WebKit get `ignoreHTTPSErrors`, which also lets them accept a bad certificate of another origin during the run. The certificate of your site is checked by the server, unless your context asks for `ignoreHTTPSErrors`.
-- Every answer of the site that a page got has to show that it came through with the policy on it. One that does not is named, and the run is not proven: a page that a script answers itself with `route.fulfill`, a browser that went around the proxy.
+- For a site on https the server makes a certificate for the run, which is kept in memory. Chromium is told to trust that one key. The browsers also get `ignoreHTTPSErrors`, which lets them accept a bad certificate of another origin during the run. The certificate of your site is checked by the server, unless your context asks for `ignoreHTTPSErrors`.
+- Every answer of the site that a page got has to show that it came through with the policy on it. One that does not is named, and the run is not proven: a page or a script that a route of yours answers itself with `route.fulfill`, a browser that went around the proxy.
 - `bypassCSP` is switched off in every context, whatever the script or the config says, and the files that mention it are named. Service workers are blocked.
 - Chromium gets `--disable-features=LocalNetworkAccessChecks`, because behind a proxy it may refuse the requests of a page to a site on this machine.
 - The run with the policy begins in each browser with a canary page that has a policy of its own, and the browser must refuse its inline script. A browser that does not is not proven.
@@ -106,7 +106,7 @@ reads the policy with the evaluator of Google and the rules of this program, and
 - The policy that the browser gets has `report-uri` to a path of your site that the forwarding server answers itself, so a report never reaches the site. What arrives there is counted next to what the pages tell, so that a refusal in a frame that a script writes, in a page that is rewritten, in a page that stops the events, in a frame that may not be framed (`frame-ancestors`) and in a worker (Chromium and Firefox) is found. A browser whose canary report does not arrive is not proven.
 - What stays not proven:
   - a worker in WebKit, of any kind: the policy is on it, but WebKit does not report what a worker refuses;
-  - an https site on a loopback address in WebKit, which goes around the proxy. A site under a name does not have this;
+  - an https site on this machine in WebKit, which goes around the proxy;
   - a browser started with `connect` or `connectOverCDP`, a context with a proxy of its own or with client certificates;
   - `sandbox` in the policy;
   - a page that is too large (16 MiB) or packed in an unknown way to take a meta policy out of;

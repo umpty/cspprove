@@ -4,7 +4,6 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fixtures, type Harness, harness, type Stop } from './harness.ts';
-import './ways.ts';
 
 const every = process.env['CI'] === undefined ? ['chromium'] : ['chromium', 'firefox', 'webkit'];
 const slow = { timeout: 1_800_000 };
